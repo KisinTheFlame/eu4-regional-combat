@@ -21,7 +21,8 @@ const update = at(0x1450660);
 const original = new NativeFunction(update, 'void', ['pointer','uint8']);
 const policy = Memory.alloc(8); policy.writePointer(at(0x1c3af98));
 const opts = Memory.alloc(0x48); opts.writeByteArray(new Array(0x48).fill(0));
-opts.add(8).writeU8(1); opts.add(9).writeU8(1); opts.add(12).writeS32(-1);
+// Match D5D680 replace-from-current, not its append-from-tail (+09=1) branch.
+opts.add(8).writeU8(1); opts.add(12).writeS32(-1);
 opts.add(0x14).writeU64(uint64('0x2d2d2d'));
 let stopped = false, pumping = false, job = null, uiThread = null;
 function readList(list) {

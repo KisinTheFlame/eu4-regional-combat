@@ -1,0 +1,83 @@
+2026-10-26 原生组合验证记录
+==========================
+底本SHA256 97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e。
+所有运行均在work/game-stage及复制的RC-Test-Castilla-5.eu4中进行。
+本记录明确区分核心测试、原生读数与实际发令；本轮没有自动军队发令。
+
+可见目标读取：targets-live-01.jsonl
+PID69884，原生线程6600，world0x112dd840050，CAS，raw day56678928。
+先等待真实8275E0视野刷新完成，再在稳定manager帧调用目标helper。
+4942个省份，4027个陆地省，345个可见陆地省；遍历60个可见单位节点，
+调用33次原生敌对判定；识别5支可见合法敌军，38个本国省，无本国失地。
+敌军位于148、2296、4702（两支）、4779。隐藏省单位链在读取前被排除。
+targets_complete=true，orders_permitted=false。原生hook清理、unload、detach均确认。
+这是该测试局的运行证据；不证明失地、叛军、视野丢失等所有场景已实测。
+
+设置事务：settings-trace-02.jsonl
+右键RC打开默认5；加至6后取消，重开仍5；再加至6并应用，重开为6。
+测试中军队ID0x19d300000036，所在省2750；设置不隐式启用任务。
+修复了原生panel.show把隐藏子控件重新显示的问题：逐帧按真实visibility纠正，
+文字仅有变化时更新。dispose清空文本和订阅，remainingBindings=0。
+
+设置与地图联动：settings-preview-01.jsonl
+使用同一个UI update replacement组合设置与预览，宿主加载真实C++桥接DLL。
+右键打开，中心2750、半径5，C++等权BFS返回73省；加至6返回99省。
+每次改变先恢复旧地图，revision/armyId均再次在UI执行时确认；取消后恢复mode1。
+截图见输出目录regional-combat-settings-preview.jpg（真实观察保存，非示意图）。
+清理结果：settings safeToUnload=true、remainingBindings=0、lifecycleHooks=0；
+map restorationSuccessful=true；unload及detach完成。核心从未启用或发令。
+此版尚未验证关闭军队面板后的恢复；后续panel-close观察及第二轮联动另列。
+
+关闭面板只读观察：panel-close-01.jsonl
+实际点外层X后panel+40仍保留原军队指针，因此不能用空army判定关闭。
+root0x11393d0dd60，vtable1d926b0；root+30接口vtable1d929d0。
+hide target1547B00接收root+30，caller1453A63；root+F5从1变0，panel更新停止，
+manager帧继续。重选军队后root+F5恢复1，原指针仍有效。
+
+关闭面板联动：settings-preview-02.jsonl
+真实开启中心159、半径5的61省预览；点击外层X后，manager泵处理panel-closed，
+取消草稿并恢复政治地图mode1。随后在面板仍关闭时发stop-file，settings回调与
+两个replacement均正常清理，restorationSuccessful=true，unload/detach完成。
+后续补充的dailyUpdating暂缓和部分安装失败回滚经过故障注入测试，未再次实机触发
+对应异常；前述游戏内成功证据来自这两项加固之前的版本。
+
+完整快照首次组合：snapshot-live-01.jsonl
+地理与目标阶段通过，路线阶段失败，未输出部分快照、未发令。
+发现Frida自己分配的路径头不可用Process.findRangeByAddress验证；修复仅豁免
+登记的0x18字节自有输出头，原生节点与军队路径头仍检查。新增合成回归。
+该次日志未保存节点数，不把失败后的临时节点释放情况写成已验证。
+snapshot-live-02在安装前被manager入口前缀校验拒绝，因为只读close observer
+尚占用同一入口；没有安装该次replacement。宿主保持连接直到隔离进程退出，
+此后记录target-exited并退出，没有强制卸载未知状态的回调。
+
+完整快照：snapshot-live-03/04.jsonl
+第三轮遇到原生路线包含海区，拒绝整批且poisoned=false，临时路径清理确认。
+静态复核发现：真实当前位置查询opts+09应为0，而非延长旧路线分支的1；已修正。
+第四轮在1470-05-02/raw56680104通过完整地理/视野/敌对/原生路线/暂停状态读取。
+陆军0x19d300000036位于159，未战斗、未撤退、未锁定、无已有路径；完整快照
+交给真实C++核心后返回OrdersBlocked、command=None，符合该只读适配器限制。
+中心2750的范围仍73省。路线步数159=0、2750=2、4705=3。目标4779的原生路线
+长度4，其中index2为海区1320、前151后4779，flags228/229均128；该候选保守
+排除且cleanup_confirmed=true。没有删除海节点后冒充陆路；不保证另一陆路不存在。
+
+铁人保存事件：save-observer-01.jsonl
+1470-05-11/raw56680320，UI菜单保存测试副本；dispatcher与ironman分支同线程
+关联，final move caller5C88F4：save games/RC-Test-Castilla-5.tmp -> .eu4，AL=1。
+实际隔离文件5252101字节，SHA256
+b121e3a487ea83e27998961cfee574a0ad5dfd92899e860b935ee4b1605ad0c5。
+ZIP含gamestate/meta/ai，meta日期与事件相同。此证据尚不能替代原生close结果、
+增强配置冻结时点与精确快照绑定；没有写入生产sidecar。
+
+原版读档尝试
+另建work/original-stage与work/compatibility-user，仅使用存档的再次复制品。
+原版exe SHA256 9ad3efe1af169f40ee577f9dae5debbc87af6fb8b5450fb345ebf110dc4d771a。
+原版副本在进入游戏界面前退出，Windows事件1000确认pops_api.dll +0x5BB39，
+异常0xC0000005；没有读档结果。未加任何本项目Frida脚本。添加仅属于隔离目录的
+steam_appid.txt后仍在同处启动失败，因此兼容性未验证，不能归因于存档内容。
+未修改安装目录、用户原档或全局Steam设置。隔离测试进程均已退出。
+
+当前发布限制
+设置与范围演示可运行，但不是可玩的自动作战成品。完整命令资格、实际Move/Stop
+接受确认、手动/任务/战败覆盖、身份复用、保存事件及原版读档仍未全部接通。
+特别是D50340/D4FCB0会直接清移动锁定，不能用低级函数是否返回来推断可发令；
+详细预检与路径所有权要求见native-order-adapter-contract.md。

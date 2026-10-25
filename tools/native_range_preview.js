@@ -1,7 +1,11 @@
-/* Restricted staged-game map-color prototype; no army/task/window writes.
+/* Restricted staged-game map-color prototype; no army task/order writes.
  * SHA256 97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e.
  * RPC enable(config?), disable(), status(), dispose(). Enable starts OFF.
- * Native calls run only from the army-panel UI update replacement, never the RPC thread.
+ * With PROBE_CONFIG.settings=true, prepend native_settings_module.js and
+ * native_geography.js. Follow revisioned preview-request events; toggling only
+ * changes prototype configuration and preview, never submits army orders.
+ * Native calls run from UI update/manager replacements, never the RPC thread.
+ * Settings mode owns manager8137C0 too; do not load another manager replacement.
  */
 'use strict';
 const modules = Process.enumerateModules().filter(m => {
@@ -11,6 +15,7 @@ const modules = Process.enumerateModules().filter(m => {
 if (Process.arch !== 'x64' || modules.length !== 1) throw Error('Ambiguous staged EXE');
 const mod = modules[0], at = rva => mod.base.add(rva);
 const signatures = [
+  [0x8137c0, '48 8b c4 88 50 10 55 53 56 57 41 54 41 55 41 56'],
   [0x1450660, '48 89 5c 24 08 88 54 24 10 55 56 57 41 54 41 55'],
   [0x12fdcb0, '48 8b c4 89 50 10 55 53 56 57 41 54 41 55 41 56'],
   [0x12fd9b0, '48 89 5c 24 08 48 89 6c 24 18 56 57 41 54 41 56'],
@@ -27,6 +32,10 @@ const setMode = new NativeFunction(at(0x821ff0), 'void', ['pointer', 'int', 'uin
 // A replacement runs outside that TLS listener guard: its native calls remain observable.
 const updateAddress = at(0x1450660);
 const originalUpdate = new NativeFunction(updateAddress, 'void', ['pointer', 'uint8']);
+const managerAddress = at(0x8137c0);
+const originalManager = new NativeFunction(managerAddress, 'void', ['pointer', 'uint8']);
+let updateReplaced = false, managerReplaced = false, managerDepth = 0, currentPanel = null;
+let installationReady = false, installationError = null, settingsFactoryUnconfirmed = false;
 const emit = (event, details = {}) => send(Object.assign({ source: 'rc-preview', event }, details));
 const hooks = [], frames = new Map(), queue = [];
 let enabled = false, stopped = false, pumping = false, saved = null, ticket = null;
@@ -35,7 +44,84 @@ let applied = 0, restorationSuccessful = null, geographyReader = null;
 let config = Object.freeze({ centerProvinceId: 149, provinceIds: Object.freeze([149, 151]), radius: null });
 const COLOR = [255, 75, 20, 255];
 const CENTER_COLOR = [0, 200, 255, 255]; // BGRA gold distinguishes the fixed center.
+const settingsEnabled = typeof PROBE_CONFIG !== 'undefined' && PROBE_CONFIG.settings === true;
+if (settingsEnabled && typeof createSettingsUI !== 'function') throw Error('Settings helper is not loaded');
+let settingsUI = null, settingsRevision = 0, settingsIntent = null, settingsFingerprint = null;
+const settingsEvents = [];
 Script.pin();
+
+function armyId(value) {
+  if (typeof value !== 'string' || !/^(?:0x)?[0-9a-f]+$/i.test(value)) throw Error('Invalid army ID');
+  return '0x' + value.toLowerCase().replace(/^0x/, '').replace(/^0+(?=.)/, '');
+}
+function settingsSnapshot(panel) {
+  if (!panel) return { identity: null, intent: null };
+  const status = settingsUI.status();
+  const owner = status.panels.find(p => p.panel === panel.toString() && p.complete);
+  if (!owner || status.stopping) return { identity: null, intent: null };
+  if (!panelVisible(panel, owner)) return { identity: owner.panel + ':' + owner.generation + ':closed', intent: null };
+  const army = panel.add(0x40).readPointer();
+  if (army.isNull()) return { identity: null, intent: null };
+  const id = army.add(0x20).readU64().toString(16), key = army.toString() + ':' + id;
+  const state = status.states.find(pair => pair[0] === key);
+  const draft = owner.draft && owner.draft.key === key ? owner.draft : null;
+  const committed = state ? state[1] : null;
+  const identity = key + ':' + owner.generation;
+  if (!draft && (!committed || !committed.enabled)) return { identity, intent: null };
+  const source = draft || committed;
+  return { identity, intent: { army: army.toString(), armyId: armyId(id),
+    centerProvinceId: source.centerProvinceId, radius: source.radius, draft: draft !== null } };
+}
+function panelVisible(panel, owner) {
+  if (!panel.readPointer().equals(at(0x1d87088))) throw Error('Panel lifetime changed');
+  const root = panel.add(0x38).readPointer();
+  if (root.toString() !== owner.root || !root.readPointer().equals(at(0x1d926b0)) ||
+      !root.add(0x30).readPointer().equals(at(0x1d929d0))) throw Error('Panel root visibility ABI changed');
+  const value = root.add(0xf5).readU8();
+  if (value !== 0 && value !== 1) throw Error('Invalid panel visibility byte');
+  return value !== 0;
+}
+function reconcileSettings(panel) {
+  if (!settingsUI) return;
+  // Events may originate in destructor listeners. Native refresh is deferred to
+  // this replacement callback, outside Frida's nested-listener suppression.
+  settingsEvents.splice(0).forEach(event => send(event));
+  const snapshot = settingsSnapshot(panel), fingerprint = JSON.stringify(snapshot);
+  if (fingerprint === settingsFingerprint) return;
+  settingsRevision++; settingsIntent = null; settingsFingerprint = null;
+  // Invalidate first. If restoration fails, no stale/new enable is authorized.
+  disable('settings-intent-changed');
+  settingsIntent = snapshot.intent; settingsFingerprint = fingerprint;
+  emit('preview-request', { revision: settingsRevision, intent: settingsIntent, ordersPermitted: false });
+}
+function expectSettings(value, panel, requireScope = false) {
+  if (!settingsUI) return;
+  const live = settingsSnapshot(panel);
+  if (!value || !settingsIntent || value.revision !== settingsRevision ||
+      armyId(value.armyId) !== settingsIntent.armyId ||
+      JSON.stringify(live) !== settingsFingerprint) throw Error('Stale preview request: revision or army changed');
+  if (requireScope && (value.centerProvinceId !== settingsIntent.centerProvinceId ||
+      value.radius !== settingsIntent.radius || !Array.isArray(value.provinceIds) ||
+      !value.provinceIds.includes(settingsIntent.centerProvinceId))) throw Error('Preview scope differs from current settings');
+}
+function disposeSettingsOnUi() {
+  if (!settingsUI) return null;
+  const proof = settingsUI.disposeOnUi();
+  if (!proof.stopped || !proof.safeToUnload) throw Error('Settings cleanup unconfirmed: ' + JSON.stringify(proof));
+  return proof;
+}
+function finishDispose(result) {
+  // Never release borrowed callbacks merely because the map has been restored.
+  if (settingsFactoryUnconfirmed) throw Error('Settings factory cleanup unconfirmed; retain script until target exit');
+  const settingsProof = disposeSettingsOnUi();
+  while (hooks.length) { hooks[hooks.length - 1].detach(); hooks.pop(); }
+  if (updateReplaced) { Interceptor.revert(updateAddress); updateReplaced = false; }
+  if (managerReplaced) { Interceptor.revert(managerAddress); managerReplaced = false; }
+  stopped = true;
+  settingsEvents.splice(0).forEach(event => send(event));
+  emit('disposed', Object.assign({ stopped: true, settingsProof }, result));
+  setImmediate(() => Script.unpin());
+}
 
 function scope() { return { centerProvinceId: config.centerProvinceId, provinceIds: config.provinceIds,
   radius: config.radius, scopeKind: 'explicit-province-set' }; }
@@ -72,6 +158,7 @@ function error(where, e) {
   if (lastError !== where + ':' + message) emit('error', { where, message, generation });
   lastError = where + ':' + message;
 }
+function installRendererHooks() {
 hooks.push(Interceptor.attach(at(0x12fd9b0), {
   onEnter(args) {
     this.tid = Process.getCurrentThreadId();
@@ -125,6 +212,7 @@ hooks.push(Interceptor.attach(at(0x10a8c30), {
   onEnter(args) { this.ownTicket = ticket && ticket.tid === Process.getCurrentThreadId() && ticket.mode === args[1].toInt32() ? ticket : null; },
   onLeave() { if (this.ownTicket) this.ownTicket.rendererCompleted = true; }
 }));
+}
 function refresh(m, mode, force) {
   if (Process.getCurrentThreadId() !== uiThread) throw Error('Native refresh outside UI thread');
   if (!manager().equals(m)) throw Error('Manager changed before refresh');
@@ -150,11 +238,16 @@ function disable(reason) {
 }
 function run(job, panel) {
   if (job.kind === 'geography') {
+    expectSettings(job.value, panel);
     if (typeof createGeographyReader !== 'function') throw Error('Geography helper is not loaded');
     if (!geographyReader) geographyReader = createGeographyReader(mod.base);
-    return geographyReader.read({panel, uiThreadId: uiThread});
+    const result = geographyReader.read({panel, uiThreadId: uiThread});
+    expectSettings(job.value, panel);
+    if (settingsUI && armyId(result.armyId) !== settingsIntent.armyId) throw Error('Geography army changed');
+    return settingsUI ? Object.assign(result, { revision: settingsRevision, previewIntent: settingsIntent }) : result;
   }
   if (job.kind === 'enable') {
+    expectSettings(job.value, panel, true);
     configure(job.value);
     const m = manager();
     if (!saved) saved = { manager: m, mode: getMode(m) };
@@ -163,7 +256,8 @@ function run(job, panel) {
     try {
       const proof = refresh(m, 12, getMode(m) === 12 ? 1 : 0);
       if (!proof.applied) throw Error('Preview did not apply in the requested refresh');
-      const result = Object.assign({ enabled: true, generation, savedMode: saved.mode, tid: uiThread }, scope());
+      const result = Object.assign({ enabled: true, generation, savedMode: saved.mode, tid: uiThread }, scope(),
+        settingsUI ? { revision: settingsRevision, armyId: settingsIntent.armyId } : {});
       emit('enabled', result); return result;
     } catch (e) {
       try { disable('enable-failed'); } catch (restoreError) { error('restore-after-enable-failure', restoreError); }
@@ -172,35 +266,89 @@ function run(job, panel) {
   }
   const result = disable(job.kind);
   if (job.kind === 'dispose') {
-    stopped = true; Interceptor.revert(updateAddress); hooks.forEach(h => h.detach());
-    emit('disposed', Object.assign({ stopped: true }, result));
-    setImmediate(() => Script.unpin());
+    // Failure keeps the shared update, renderer hooks, callbacks and pin alive.
+    finishDispose(result);
   }
   return Object.assign({ stopped }, result);
+}
+function uiWorldReady() {
+  try {
+    const world = at(0x233fe78).readPointer();
+    // A manager frame can be nested in the daily update even at depth one.
+    // Defer all GUI calls, rendering and queue consumption until daily work ends.
+    return !world.isNull() && world.add(0x1e10).readU8() === 0;
+  } catch (e) { error('world-ready', e); return false; }
+}
+function pump(panel, hidden = false) {
+  if (stopped || pumping || (!settingsUI && !queue.length)) return;
+  if (!uiWorldReady()) return;
+  const tid = Process.getCurrentThreadId();
+  if (uiThread !== null && uiThread !== tid) { error('UI-thread', 'UI update thread changed'); return; }
+  uiThread = tid; pumping = true;
+  let job = null;
+  try {
+    if (settingsUI && !installationError) {
+      if (panel) {
+        if (hidden) settingsUI.suspendOnUi(panel, 'panel-closed');
+        else settingsUI.update(panel);
+      }
+      reconcileSettings(panel);
+    }
+    job = queue.shift();
+    if (job) job.resolve(run(job, panel));
+  }
+  catch (e) {
+    error(job ? job.kind : 'settings-update', e);
+    if (!job) job = queue.shift();
+    if (job) job.reject(new Error(String(e)));
+  }
+  finally { pumping = false; }
 }
 const updateReplacement = new NativeCallback(function (panel, updateFlag) {
   // Forward the exact recovered native ABI before processing our pending action.
   originalUpdate(panel, updateFlag);
-  if (stopped || pumping || !queue.length) return;
-  const tid = Process.getCurrentThreadId();
-  if (uiThread !== null && uiThread !== tid) { error('UI-thread', 'UI update thread changed'); return; }
-  uiThread = tid; pumping = true;
-  const job = queue.shift();
-  try { job.resolve(run(job, panel)); }
-  catch (e) { error(job.kind, e); job.reject(new Error(String(e))); }
-  finally { pumping = false; }
+  currentPanel = panel;
+  pump(panel);
 }, 'void', ['pointer', 'uint8']);
-Interceptor.replace(updateAddress, updateReplacement);
+function pumpClosedSettings() {
+  const owner = currentPanel && settingsUI.status().panels.find(p => p.panel === currentPanel.toString());
+  // The module's destructor hooks retire ownership before native frees occur.
+  // Never dereference the cached panel after its owner has disappeared.
+  if (!owner) { currentPanel = null; pump(null, true); }
+  else if (!panelVisible(currentPanel, owner)) pump(currentPanel, true);
+}
+const managerReplacement = new NativeCallback(function (m, flag) {
+  managerDepth++;
+  try { originalManager(m, flag); }
+  finally { managerDepth--; }
+  if (managerDepth || stopped || pumping || !settingsUI) return;
+  try {
+    if (!manager().equals(m)) throw Error('Unexpected settings manager receiver');
+    pumpClosedSettings();
+  } catch (e) { error('manager-close-pump', e); }
+}, 'void', ['pointer', 'uint8']);
 function enqueue(kind, value) {
   if (stopped) return Promise.reject(Error('Preview disposed'));
+  if (installationError && kind !== 'dispose') return Promise.reject(Error('Preview installation failed; disposal only'));
   if (queue.length || pumping) return Promise.reject(Error('Another preview operation is pending'));
   return new Promise((resolve, reject) => queue.push({ kind, value, resolve, reject }));
 }
 rpc.exports = {
-  geography() { return enqueue('geography'); },
+  geography(value) { return enqueue('geography', value); },
+  settingsstatus() { return { available: settingsUI !== null, revision: settingsRevision, intent: settingsIntent,
+    panelCloseSupported: settingsEnabled, module: settingsUI ? settingsUI.status() : null }; },
   enable(value) { return enqueue('enable', value); },
   disable() { return enqueue('disable'); },
-  dispose() { return stopped ? { stopped, restorationSuccessful } : enqueue('dispose'); },
+  dispose() {
+    if (stopped) return { stopped, restorationSuccessful };
+    if (installationError && !updateReplaced && !managerReplaced && !saved) {
+      // No dispatch remains. This can only retire an unbound module; its own
+      // established-thread check refuses native GUI teardown from RPC threads.
+      finishDispose({ installationRollback: true });
+      return { stopped, installationRollback: true };
+    }
+    return enqueue('dispose');
+  },
   cancelpending() {
     if (pumping) return { cancelled: false, reason: 'native-operation-active' };
     const jobs = queue.splice(0);
@@ -208,7 +356,35 @@ rpc.exports = {
     return { cancelled: true, count: jobs.length, enabled };
   },
   status() { return Object.assign({ enabled, stopped, generation, uiThread, renderThread, pending: queue.length,
+    installationReady, installationError, settingsFactoryUnconfirmed, updateReplaced, managerReplaced, remainingHooks: hooks.length,
     activeOperation: pumping, savedMode: saved ? saved.mode : null, applied, restorationSuccessful, lastError }, scope()); }
 };
-emit('ready', Object.assign({ module: mod.path, base: mod.base.toString(), enabled: false,
-  note: 'Select one army so UI updates drain RPC queue. Radius is metadata; provinceIds is the actual set.' }, scope()));
+function install() {
+  try {
+    installRendererHooks();
+    if (settingsEnabled) {
+      settingsFactoryUnconfirmed = true;
+      settingsUI = createSettingsUI(mod, event => settingsEvents.push(event));
+      settingsFactoryUnconfirmed = false;
+    }
+    Interceptor.replace(updateAddress, updateReplacement); updateReplaced = true;
+    if (settingsEnabled) { Interceptor.replace(managerAddress, managerReplacement); managerReplaced = true; }
+    installationReady = true;
+    return true;
+  } catch (e) {
+    installationError = String(e);
+    let rollbackError = null;
+    try { finishDispose({ installationRollback: true }); }
+    catch (rollback) { rollbackError = String(rollback); }
+    emit('installation-failed', { message: installationError, stopped, rollbackError,
+      retainedPin: !stopped, updateReplaced, managerReplaced, remainingHooks: hooks.length });
+    // RPC exports already exist. If rollback is unconfirmed, retain callbacks,
+    // hooks and pin and permit only a dispose retry; never claim ready/unloaded.
+    return false;
+  }
+}
+if (install()) emit('ready', Object.assign({ module: mod.path, base: mod.base.toString(), enabled: false,
+  settings: settingsEnabled, panelCloseSupported: settingsEnabled,
+  ordersPermitted: false,
+  note: settingsEnabled ? 'Settings mode owns army update and manager update; closing the panel cancels drafts/restores preview. No army orders.' :
+    'Select one army so UI updates drain RPC queue. Radius is metadata; provinceIds is the actual set.' }, scope()));

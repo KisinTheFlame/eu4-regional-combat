@@ -236,6 +236,64 @@ B. 若保留军队实际当前位置、历史与既存路径，只把origin改�
 0x96C520八参数ABI以及0x17394F0(ptr,32)节点释放通过实际运行。
 149自身成功路径空；151和2750均成功1步；222成功33步，尾节点222。
 查询前后army原有路径及位置/身份完全一致。临时节点验证链表后全部释放。
+该次 route-query-01 使用的是旧 probe 的 opts+09=1；它验证八参数ABI、返回列表及释放，
+不能当作“替换当前位置路线”的正确 options 证明。后续已按下节 D5D680 分支改为 +09=0。
 dispose stopped=true并unload/detach完成。证据route-query-01.jsonl。
 尚未下发自动命令；query成功不代表submit一定接受。上述steps是native
 选中路径的步数，不是最少hop证明。核心已将地理range与此route证据分离。
+
+十二、当前位置选项纠正与非陆地路线的保守拒绝（2026-10-26）
+本轮仅复用局部静态证据及父任务 snapshot-live-03.jsonl；未 attach、未执行游戏调用。
+snapshot-live-03 只记录“Route contains non-land province”，并确认 poisoned=false、清理完成。
+旧日志没有 goal、失败节点和地形标志，故不能事后认定具体海区，也不能声称 +09 是其原因。
+
+1. D5D680 普通移动的两个不同分支
+证据 work/native-scheduler/pseudocode1.txt，VA 0x140D5D680：
+  0x140D5D740..76F：只有 replaceExisting==0、army+110已有路径且尾节点能解析时，
+  从尾节点起寻路；0x140D5D779 写 opts+08/+09=0x0101（两个字节均1）。
+  否则进入0x140D5D860，opts+08/+09=0x0001（+08=1、+09=0），起点army+E8。
+  普通 policy vtable仍为1C3AF98；替换分支其余字段零，+0C=-1、+14=0x2D2D2D、+40=0。
+组合模块始终查询军队实际当前位置，因此现已改为 +09=0，standalone probe 同步。
+其含义是匹配正确的路径历史模式；没有证据允许将 +09 命名为运输开关。
+早期普通 hover 以及第十一节旧 probe 的 +09=1 运行证据保留，但不替代这个分支判断。
+
+2. 普通 policy 并不保证输出全部是陆地节点
+证据 work/native-path/pseudocode2.txt，96F860：
+  0x14096FC67..FC92：当 army 的虚函数+88返回false、候选geometry+228的0x08位未设，
+  opts+04==0且opts+00==0时，调用9DD6A0(candidate,army,opts+0C)。
+  若其返回非空，且当前节点为陆地，仍会继续后面的进入/要塞检查；并非在这里一律拒绝。
+  该分支证明普通策略可以选择land→nonland，不证明具体 snapshot-live-03 经历了哪条转换。
+  本轮未把9DD6A0未恢复的对象名猜作运输舰队，也未改变任何准入/通行绕过位。
+
+3. 海峡 through 字段不是需要剥掉的路径节点
+96C520 扩展邻接时取 record+00 的省份ID，按province stride0x2E10解析候选，
+保存此候选与 predecessor；最终0E9720输出各 predecessor 的省份ID。
+邻接 record+08 的 through 海区不在此处自动插入输出链。
+因此 land→land 海峡的海区元数据不会使正常陆地链被本模块拒绝；若真实输出链含海区，
+不能删掉它、拼起两侧陆地后宣称得到原生合法路线。opts+01也不能用作禁运输开关，
+因为它会拒绝type1邻接，包含需要保留的陆地海峡。
+
+4. 当前可执行的保守契约
+对每个goal，先验证完整输出链、端点和每个省份的真实geometry，再决定是否可供自动任务使用。
+  - Native返回false：该goal无route steps。
+  - Native返回true、完整链全部为陆地：保留原始hop数。
+  - Native返回true、链含非陆地：结果reason=chosen_route_non_land、native_reachable=true，
+    reachable=false且steps缺席；全部节点按原链释放。此goal进入unreachable供core保守跳过。
+    这表示“本次选中的原生路线不符合禁运输要求”，不表示不存在另一条全陆地合法路线。
+    不重写policy、不剥节点、不自动运输，也没有声称重新求得最优陆路。
+  - 未知省份、不可读geometry、坏链、端点错误、世界/军队改变或释放失败：整批失败。
+    即使前面已遇到非陆地节点，也继续完整验证，不能把后面的ABI/内存错误掩盖成候选不可达。
+若只因单个goal的所选路线含海区，不再使其余合法候选和地理范围预览全部失效。
+core routes.complete现在指“每个决策goal都完成了所选路线的可用性分类”；
+不提供未查询目标的可达性证明，也不证明替代陆路的最短hop或不存在性。
+
+5. 下一次live的有界诊断
+routes.rejections最多8条，另有实际rejection_count；字段包括goal、origin、offending_province、
+path_index、previous、next、path_length、flags228、flags229、list_flags、policy_rva、
+options_09、options_40、native_success及cleanup_confirmed。不返回全路径或部分敌军扫描内容。
+成功快照将其置于evidence.route_rejections；失败快照用route_diagnostic.query/rejections。
+快照层逐字段白名单复制，避免意外引入模块大对象或部分敌军信息。
+失败释放仍使reader poisoned并停止继续查询；可清理的坏端点/未知ID不会误标poisoned。
+验证：23个native_routes mock测试、18个native_snapshot组合测试通过。
+新增覆盖当前起点options、候选海路跳过、海峡陆地链、诊断数量上限、海节点后出现未知ID、
+坏链清理隔离、成功/失败快照诊断白名单以及其他候选与地理预览保留。

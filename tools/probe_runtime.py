@@ -227,7 +227,8 @@ def main():
         parser.error("seconds must be 1..600")
     if not 0 < args.rpc_timeout <= 120:
         parser.error("rpc-timeout must be greater than 0 and at most 120")
-    if args.script.name in ('native_ui_probe.js', 'native_range_preview.js') and not args.dispose_rpc:
+    if args.script.name in ('native_ui_probe.js', 'native_range_preview.js',
+                            'native_settings_probe.js', 'native_route_probe.js') and not args.dispose_rpc:
         parser.error("Pinned native UI/preview prototypes require --dispose-rpc")
     if args.enable_preview and (not args.dispose_rpc or args.script.name != 'native_range_preview.js'):
         parser.error("Preview requires native_range_preview.js and --dispose-rpc")

@@ -302,6 +302,8 @@ class CoreClient:
             "rc_ack": [C.c_uint64, C.c_uint64, C.c_uint32],
             "rc_settings": [C.c_uint64, C.c_uint32, C.c_int32],
             "rc_preview": [C.c_uint64, C.POINTER(_World), C.POINTER(C.c_uint32), C.c_uint32, C.POINTER(C.c_uint32)],
+            "rc_preview_from": [C.c_uint64, C.POINTER(_World), C.c_uint32, C.c_int32,
+                                C.POINTER(C.c_uint32), C.c_uint32, C.POINTER(C.c_uint32)],
             "rc_event": [C.c_uint64, C.c_uint32, C.POINTER(_Decision)],
             "rc_configuration": [C.c_uint64, C.POINTER(_Configuration)],
         }
@@ -384,6 +386,31 @@ class CoreClient:
             out = _Decision(size=C.sizeof(_Decision), version=ABI_VERSION)
             _check("event", self._dll.rc_event(self._active(), event, C.byref(out)))
             return _decision(out)
+
+    def preview_from(self, snapshot, center, radius) -> list[int]:
+        """Compute geographic scope without moving the army or changing its task."""
+        with self._lock:
+            handle = self._active()
+            packed = _Snapshot(snapshot)
+            center = _integer(center, 32, nonzero=True)
+            radius = _integer(radius, 32, signed=True)
+            needed = C.c_uint32()
+            args = (handle, C.byref(packed.world), center, radius)
+            result = self._dll.rc_preview_from(*args, None, 0, C.byref(needed))
+            if result not in (Result.OK, Result.BUFFER_TOO_SMALL):
+                _check("preview_from", result)
+            capacity = needed.value
+            if capacity > MAX_PROVINCES or (result == Result.OK and capacity != 0):
+                raise RuntimeError("invalid native preview length")
+            if not capacity:
+                if result != Result.OK:
+                    raise RuntimeError("native preview requested an empty retry")
+                return []
+            buffer = (C.c_uint32 * capacity)()
+            _check("preview_from", self._dll.rc_preview_from(*args, buffer, capacity, C.byref(needed)))
+            if needed.value > capacity:
+                raise RuntimeError("native preview exceeded capacity")
+            return list(buffer[:needed.value])
 
     def manual_command(self): return self._event(1)
     def defeated(self): return self._event(2)

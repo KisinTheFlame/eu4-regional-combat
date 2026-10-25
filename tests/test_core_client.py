@@ -162,6 +162,27 @@ class CoreClientIntegrationTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             core.tick(world)
 
+    def test_explicit_center_preview_preserves_actual_army_and_task(self):
+        core = self.client()
+        world = snapshot()
+        original = deepcopy(world)
+        before = core.configuration()
+        self.assertEqual(core.preview_from(world, 4, 1), [3, 4])
+        self.assertEqual(core.preview_from(world, 4, 0), [4])
+        self.assertEqual(world, original)
+        self.assertEqual(core.configuration(), before)
+        core.enable(world)
+        before = core.configuration()
+        self.assertEqual(core.preview_from(world, 4, 1), [3, 4])
+        for center, radius in [(4, -1), (4, 1000001), (99, 1)]:
+            with self.assertRaises(BridgeError):
+                core.preview_from(world, center, radius)
+        broken = deepcopy(world)
+        broken['range_edges']['4'] = [99]
+        with self.assertRaises(BridgeError):
+            core.preview_from(broken, 4, 1)
+        self.assertEqual(core.configuration(), before)
+
     def test_disable_and_cancel_settings(self):
         core = self.client()
         world = snapshot()

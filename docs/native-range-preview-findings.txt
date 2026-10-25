@@ -302,3 +302,136 @@ Observed five-step screenshot: outputs/regional-combat-range-preview.jpg.
 The current renderer distinguishes the fixed center using BGRA00C8FFFF, while
 other scope entries retain FF4B14FF. Geographic extraction took456ms in this
 world; this is a measured sample, not a general performance guarantee.
+
+Composable settings integration (2026-10-26, mock validated; live pending)
+========================================================================
+PROBE_CONFIG.settings === true activates createSettingsUI(mod,onEvent). Prepend
+native_settings_module.js and native_geography.js to native_range_preview.js.
+There is exactly one replacement of army-panel update RVA1450660; native update
+runs first, then settings.update(panel), reconciliation, and queued RPC work.
+Standalone settings script must not be loaded with this composition.
+
+Each selected army/draft/committed-enabled intent transition restores the prior
+map before emitting rc-preview preview-request {revision,intent,ordersPermitted:false}.
+Intent is null or {army,armyId,centerProvinceId,radius,draft}; armyId is normalized
+0x-prefixed hexadecimal. A disabled selected army has no preview except while
+its settings draft is open. Cancel restores the old draft overlay; if the army
+is enabled, the next event requests its committed scope. Apply does not enable.
+Turning on records the current province as the fixed center. All toggles here
+change prototype JS configuration only; no controller or army commands run.
+
+Host protocol:
+  event preview-request -> discard older calculations;
+  geography({revision,armyId}) -> native snapshot, revision, previewIntent;
+  external host computes BFS using intent.centerProvinceId and intent.radius;
+  enable({revision,armyId,centerProvinceId,radius,provinceIds}).
+Both RPCs recheck selection/revision when executed on the UI thread. Geography
+rechecks after extraction and matches returned armyId. Enable also requires the
+current center/radius and inclusion of center in the set. Any failed restoration
+invalidates authorization until a subsequent successful reconciliation. Settings
+false preserves existing range_demo geography()/enable(config) protocol.
+settingsstatus() exposes {available,revision,intent,panelCloseSupported,module}.
+
+Dispose restores map, requires module.disposeOnUi() stopped AND safeToUnload,
+then detaches renderer hooks, reverts shared update, and finally releases pin.
+Failure to detach borrowed callbacks leaves shared update/hook lifetime retained
+and reports failure; host must keep the session until retry or owned game exit.
+
+Explicit remaining limitation: panelCloseSupported=false. Shared update only
+runs for visible single-army panel. No close/hide callback has been proved to
+run outside Interceptor's nested-listener suppression, so closing the panel can
+leave preview and queued cleanup waiting until panel is reopened. For this
+isolated prototype keep one army selected until dispose succeeds; do not treat
+closed-panel cleanup as supported. Recreate/destructor hooks protect callback
+ownership but are not a proved render-safe map-restoration dispatch.
+Local probe work/native-settings/pseudocode-close.txt examined nearby generic
+UI helpers (10a08c0/10a08d0/10a0c10/10a0c30/10a09f0/10a0a10). They do not establish
+the army-panel close path or an ABI suitable for safe map refresh; neighboring
+vtable data must not be interpreted as one unbounded army-panel vtable.
+
+Regression: node tests/test_native_preview_settings.cjs executes actual guard,
+reconciliation and teardown functions against native-state mocks. It covers
+stale radius/army/revision, center omission, cancel/disabled selection, restore
+failure authorization, module cleanup refusal, cleanup ordering, legacy mode.
+node tests/test_native_settings_visibility.cjs also passes for both UI variants.
+
+Close-panel evidence and implementation update (2026-10-26)
+=========================================================
+This section supersedes the earlier panelCloseSupported=false limitation for
+PROBE_CONFIG.settings=true only. Legacy range_demo mode still pumps on visible
+army-panel update and preserves its original behavior.
+
+Live passive trace: work/native-integration/panel-close-01.jsonl. Root
+0x11393d0dd60 had primary vtable RVA1D926B0 and root+30 interface vtable1D929D0.
+Pressing the outer X called hide RVA1547B00 with receiver=root+30 and return
+address1453A63. Root+F5 changed1->0, panel+40 remained the same army pointer.
+Visible panel update count stopped at2010 while manager8137C0 continued.
+
+Frozen-binary decompilation work/native-settings/pseudocode-hide.txt confirms
+1547B00 is void(this), writes this+C5=0, processes child hide/notifications and
+returns. Prefix:48 89 5c 24 10 57 48 83 ec 30 48 8b f9 48 8b 89.
+Correct containing close function is1453970 (not the mid-function1453A10).
+work/native-settings/pseudocode-closecaller.txt shows void(panel*) tests
+*(panel+38)+F5, then invokes *(panel+38)+30 vslot90, matching the live callsite.
+It also performs native outer-panel bookkeeping; no substitute close call is
+introduced. Root visibility, not retained army pointer, is the close signal.
+
+Settings mode now additionally owns manager8137C0's verified void(manager,uint8)
+replacement. It forwards the native function first, only services the outermost
+manager return, and uses the established UI thread. Visible-panel updates keep
+the existing path. Closed-panel manager work calls module.suspendOnUi(), drops
+drafts/pending button actions, emits a null preview intent, restores the map,
+and processes pending dispose even when no army-panel update occurs. Enabled
+and committed radius/center stay unchanged; reopening can request committed
+scope again. GUI roots are checked against both live-verified vtables; retired
+module owners are never dereferenced through cached panel pointers.
+
+No hook or replacement is placed on generic window hide, and no map refresh
+is made from an Interceptor listener. Do not run another manager replacement
+(e.g. native_targets_probe.js) concurrently. A future combined runtime must own
+one manager dispatcher and call the same pump after original work. Settings
+cleanup proof precedes renderer detach, both replacements' reversion and unpin.
+
+Validation here: JS syntax checks; prior visibility regression for standalone
+and module; actual-function mocks for stale requests, failed restores, hidden
+root with non-null army, retired panel lifetime, closed-panel dispose pumping,
+and manager/update removal before unpin. New closing implementation awaits
+main agent's staged live acceptance; passive hide ABI evidence already passed.
+
+Daily-update and installation failure hardening (2026-10-26)
+==========================================================
+The main agent's settings-preview-02 live run passed open/edit preview, outer-X
+cancel with reason panel-closed, mapmode1 restoration, and dispose while closed.
+The following follow-up safeguards are mock-tested; no additional attachment
+was made by this sub-agent.
+
+All pump entry paths now require a readable current world and world+1E10==0.
+Manager recursion depth is not sufficient: a depth-one manager frame can itself
+be nested in daily world work. During that period the pump performs no settings
+GUI calls, map refresh, geography extraction or job consumption. Pending work,
+including cleanup, remains queued for the next valid frame. Missing/unreadable
+world also defers work and never establishes UI-thread ownership by inference.
+
+RPC exports now exist before renderer hooks, module creation and either update
+replacement are installed. install() is a transaction with explicit flags for
+successful UI/manager replacements. Partial failure attempts module proof,
+renderer detach, owned replacement rollback and unpin in that order. Only a
+confirmed finish marks stopped=true. No ready event is emitted on failure.
+installation-failed reports installation error, rollback error, retainedPin,
+remainingHooks and surviving replacement flags; status() exposes those fields
+plus installationReady. Hosts may check installationReady immediately after
+load and enter their ordinary finally/dispose path instead of waiting for UI.
+
+If rollback fails, retain the script/session and pin; only dispose is accepted.
+A surviving dispatcher can service a UI-thread retry. If no dispatcher remains,
+the RPC may retry teardown of an unbound module; module's established UI-thread
+check rejects GUI teardown from the RPC thread. A factory that throws without
+returning an ownership handle is explicitly unconfirmed: do not infer its
+internal cleanup succeeded, do not unpin, and keep the host until target exit.
+
+Extended test_native_preview_settings.cjs executes actual pump and install/
+finishDispose functions with fault injection: daily update preserves dispose
+queue, missing/unreadable world, manager replacement failure after UI success,
+module cleanup refusal, renderer detach failure and retry, failed partial
+renderer install, factory cleanup uncertainty, and cleanup RPC definition order.
+All passed together with existing settings visibility and JS syntax checks.

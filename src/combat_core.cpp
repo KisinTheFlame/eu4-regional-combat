@@ -203,6 +203,12 @@ std::vector<ProvinceId> Controller::preview(const WorldSnapshot& world) const {
     if (!config_.enabled && !draft_radius_) return {};
     const auto center = draft_center_.value_or(config_.center);
     const auto radius = draft_radius_.value_or(config_.radius);
+    return preview_from(world, center, radius);
+}
+
+std::vector<ProvinceId> Controller::preview_from(const WorldSnapshot& world,
+                                               ProvinceId center, int radius) const {
+    if (!valid(world) || !radius_valid(radius) || !world.provinces.contains(center)) return {};
     std::vector<ProvinceId> provinces;
     const auto range = range_distances(world, center, radius);
     for (const auto& [province, distance] : range) {

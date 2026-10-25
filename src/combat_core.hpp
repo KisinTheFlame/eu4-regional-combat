@@ -135,6 +135,9 @@ public:
     bool set_draft_radius(int radius);
     std::optional<int> draft_radius() const noexcept { return draft_radius_; }
     std::vector<ProvinceId> preview(const WorldSnapshot& world) const;
+    // Pure geographic query: preserves the real army origin and controller state.
+    std::vector<ProvinceId> preview_from(const WorldSnapshot& world,
+                                       ProvinceId center, int radius) const;
     bool apply_settings();
     void cancel_settings();
 

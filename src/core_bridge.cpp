@@ -184,6 +184,25 @@ RcResult rc_preview(RcHandle handle, const RcWorld* input, uint32_t* buffer, uin
         return RC_OK;
     });
 }
+RcResult rc_preview_from(RcHandle handle, const RcWorld* input, uint32_t center, int32_t radius,
+                         uint32_t* buffer, uint32_t capacity, uint32_t* needed) {
+    return boundary([&]() -> RcResult {
+        if (!needed) return RC_INVALID_ARGUMENT;
+        *needed = 0;
+        if (!center || radius < 0 || radius > 1000000 ||
+            !array(buffer, capacity, RC_MAX_PROVINCES)) return RC_INVALID_ARGUMENT;
+        const auto* c = lookup(handle); if (!c) return RC_INVALID_HANDLE;
+        WorldSnapshot w;
+        if (const auto r = convert(input, w); r != RC_OK) return r;
+        Controller validator(c->configuration().army);
+        if (!validator.enable(w) || !w.provinces.contains(center)) return RC_INVALID_WORLD;
+        const auto values = c->preview_from(w, center, radius);
+        *needed = static_cast<uint32_t>(values.size());
+        if (capacity < values.size()) return RC_BUFFER_TOO_SMALL;
+        if (!values.empty()) std::copy(values.begin(), values.end(), buffer);
+        return RC_OK;
+    });
+}
 RcResult rc_event(RcHandle handle, uint32_t event, RcDecision* output) {
     return boundary([&]() -> RcResult {
         if (const auto r = header(output); r != RC_OK) return r;

@@ -106,6 +106,11 @@ RC_API RcResult rc_settings(RcHandle handle, uint32_t operation, int32_t radius)
  */
 RC_API RcResult rc_preview(RcHandle handle, const RcWorld* world,
                           uint32_t* buffer, uint32_t capacity, uint32_t* needed);
+/* Pure explicit-center geographic query. Never changes controller configuration,
+ * even on invalid input. Same two-call buffer contract as rc_preview. */
+RC_API RcResult rc_preview_from(RcHandle handle, const RcWorld* world,
+                               uint32_t center, int32_t radius,
+                               uint32_t* buffer, uint32_t capacity, uint32_t* needed);
 RC_API RcResult rc_event(RcHandle handle, uint32_t event, RcDecision* output);
 RC_API RcResult rc_configuration(RcHandle handle, RcConfiguration* output);
 
