@@ -1,0 +1,73 @@
+Native UI prototype usage (isolated stage only)
+
+Artifact: tools/native_ui_probe.js
+This is a Frida script for the staged EU4 process, NOT an installed mod or playable auto-combat implementation. It adds native click callbacks to a GUI control already declared in the staged interface. It never issues an army move, creates a mission, writes army memory, saves a game, or opens an actual settings window.
+
+GUI change made only to work/game-stage/interface/unitpanel_main.gui:
+- Added guiButtonType regional_combat_button inside single_unitpanel.
+- Local coordinates x=464,y=325, existing hunt-rebels sprite, RC text.
+- Original GUI bytes copied to work/native-ui/unitpanel_main.original.gui.
+- Existing control blocks were preserved. The real installation was not edited.
+
+Loading:
+1. Exit/restart only the isolated stage process so GUI type definitions reload.
+2. Load the existing test-save copy and pause. Select one army.
+3. Create/load a Frida script from tools/native_ui_probe.js using the existing Python Frida environment. The script checks that the target executable path contains /work/game-stage/ and that eight native function prefixes match the frozen baseline.
+4. Select/reselect the army if necessary. A source=rc-ui,event=bound message confirms subscription, with button pointer, wrapper pointer, generation, and listener count. event=ready alone does NOT mean a button was bound.
+5. Left click the independent RC button: expect event=toggle with enabled=true, then false on the next click. This state exists only in the script.
+6. Right click: expect event=settings-request. The event deliberately only logs; no dialog is implemented by this prototype.
+7. Change army selection, close/reopen the panel, and inspect generation/bound/unbound logs. No duplicate binding should be created for one panel/root.
+8. To remove the script, call script.exports_sync.dispose() while the game UI is still updating (paused simulation is fine). Wait for event=disposed and the RPC result before script.unload()/session.detach(). The dispose request schedules native unsubscribe on the GUI update path. If it cannot safely detach, the script intentionally stays pinned; terminate the isolated game process before discarding the script in this failure case. Do not force-unload live callbacks.
+
+Minimal host pattern (the parent task owns attachment and process lifecycle):
+  source = Path('outputs/regional-combat-source/tools/native_ui_probe.js').read_text(encoding='utf-8-sig')
+  session = frida.attach(stage_pid)
+  script = session.create_script(source)
+  script.on('message', record_message)
+  script.load()
+  # Keep script/session alive while testing. Do not immediately leave a context manager.
+  print(script.exports_sync.status())
+  # On completion, while UI is ticking:
+  script.exports_sync.dispose()
+  script.unload()
+  session.detach()
+
+Binding protocol implemented:
+- root = panel+0x38; root vslot+0x68(name) -> button.
+- Validate returned button's name through vslot+0xA0 because a missing lookup can return a fallback control instead of null.
+- Validate gui button primary vtable RVA0x1D58218 and signal vtable RVA0x1D581F8.
+- signal=button+0xC8. vslot+8 subscribes; +0x10 unsubscribes.
+- Allocate zeroed 0x78 wrapper with native vtable RVA0x1CB80C8.
+- wrapper+8 is a plugin context pointer. wrapper+0x70 is left callback(context,ClickEvent*).
+- ClickEvent: button pointer at +0, int32 x/y at +8/+0xC, uint8 consumed at +0x10.
+- wrapper+0x48 is right callback(context,button*).
+- button vslot+0x170 sets right-click enabled; right click is disabled by default.
+- Native signal owns its 0x20 list nodes but borrows the wrapper pointer. Its removal/destruction frees nodes, not callback objects.
+- The script retains all wrappers and callbacks until full disposal; lifecycle hooks detach before panel destruction, known UI recreation, or the actual game-layer button destruction.
+
+Static checks:
+- Node syntax check passed.
+- Static native function prefixes match frozen unrestricted baseline.
+- Static construction, subscription, removal, click dispatch, right-click enable, and signal destruction code were locally decompiled.
+- The staged GUI edit contains exactly one new control and preserves the original blocks.
+
+Runtime verified in work/native-integration/ui-trace-02.jsonl:
+- Parent confirmed the RC control is visible in the single-army panel.
+- One binding was installed (subscriptions=1), and physical primary/secondary clicks
+  produced toggle=true and settings-request for the same army identity bytes.
+- RPC disposal unsubscribed the binding and reported remainingBindings=0.
+- Test PID 45424, staged EXE hash matched, Frida 17.24.3.
+
+Runtime checks still required:
+- Confirm no unrelated click triggers our callbacks, and repeated left-click toggling.
+- Confirm panel rebuild and quit/load transitions retire listeners without stale pointers.
+- Confirm other currently attached hooks do not replace a checked prefix. A mismatch stops before mutation.
+- No formal ABI stability across game versions or other third-party modifications is claimed.
+- No range preview, settings UI, persistence, or army action exists in this prototype.
+- Selected unit ID bytes are logged as an opaque value; they are not treated as a validated persistent identifier.
+
+Source references: docs/native-ui-findings.txt and work/native-ui/pseudocode8..11.txt.
+
+Runtime loader caveat learned from the parent probe: this third-party executable can report dbghelp.dll as Process.mainModule / first enumerated module. The UI script now selects exactly one enumerated module by validated staged EU4 path, never by enumeration order. If the EXE is missing from enumeration, it stops; no guessed base fallback is used.
+
+Live subtype correction: the observed button is the EU4-specific derived type (primary RVA0x1D58218, signal RVA0x1D581F8). Its constructor RVA0x10B53E0 calls the previously analyzed GUI constructor RVA0x15AC670 then changes both vtables. Event, name, right-enable and subscription slots match the previously recovered protocol. The script now hooks actual subtype deleting destructor RVA0x10B5670 before base destructors rewrite its signal table.
