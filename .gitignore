@@ -1,7 +1,5 @@
 /build/
-/artifacts/
-__pycache__/
-*.pyc
+/mod/extension/target/
 *.obj
 *.pdb
 *.ilk
@@ -10,4 +8,3 @@ __pycache__/
 *.lib
 *.exp
 *.log
-/native/target/

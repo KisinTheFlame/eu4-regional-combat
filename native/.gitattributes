@@ -1,2 +1,0 @@
-# Generated resource has a BOM, control-byte escapes and exact CRLF framing.
-resources/localisation/rc_l_english.yml -text -diff

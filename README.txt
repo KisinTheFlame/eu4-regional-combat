@@ -1,71 +1,50 @@
-EU4 区域自动作战增强（单人实验版）
-2026-10-26
+EU4 区域自动作战（EU4 Harmony Mod）
+2026-10-27
 
-当前默认实现为 native/ 下的 Rust EXE + 原生 DLL，已部署到原游戏入口。
-运行不再依赖 Python/Frida；构建、实测结果及限制请先阅读 native/README.md。
-下文保留早期 Python/Frida 原型说明与开发记录，不能作为当前运行依赖清单。
+本仓库是基于 EU4 Harmony 框架（D:\Workspace\eu4-harmony）的一个 Mod。
+游戏读取、行军命令、界面注入、地图着色和存档数据都由框架提供；
+这里只保留区域作战自己的逻辑：C++ 决策核心、任务管理、设置界面和范围预览。
+需要先在游戏目录安装 EU4 Harmony，再在 Paradox 启动器的合集里启用本 Mod。
 
-基于用户指定的 unrestricted 改版 EXE，通过独立启动器加载增强运行时。
-不是把另一个基础 EXE 复制过去就算完成：启动器会同时加载军队按钮、范围预览、
-逐日决策、原生移动/停止命令和存档配套状态。不要直接运行 runtime/game 内的游戏 EXE；
-原安装根目录的 eu4.exe 已是增强启动入口。
-
-支持底本
-SHA256 97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e
-只接受此版本。原版更新导致共享资源变化后，启动器会拒绝运行，需重新验证。
-
-使用
-当前安装已按用户要求覆盖原路径 eu4.exe 为增强启动程序；直接从原入口启动即可。
-Start Enhanced EU4 快捷方式也可用。只进入单人游戏。
-选择一支自己的陆军，左键 RC 启用/关闭；右键 RC 调整半径并预览、应用或取消。
-默认半径 5，以启用当时的位置为固定中心。手动右键行军会立即关闭该部队的任务。
-范围按省份地理相邻步数计算，忽略要塞/控制区；实际移动仍受原生合法路线限制。
+玩法
+选中一支自己的陆军，左键军队面板按钮区的"区域"按钮启用/关闭；右键调整半径并预览、应用或取消。
+默认半径 5，以启用当时的位置为固定中心。手动给这支军队下令或战败会关闭它的任务。
+范围按省份地理相邻步数计算，考虑通行权和海峡封锁，忽略要塞；实际移动用游戏自己的寻路。
 可见敌军优先，其次收复本国被敌对势力占领的省份；没有目标则返回固定中心。
-同一有效敌军移动后会更新目的地；目标不可见、消失或离开范围时重新选择。
 不预测拦截，不比较敌我兵力，不帮助属国，不使用运输船。
+需求确认稿见 docs/requirements.txt。
 
 保存
-原生游戏负责写普通/铁人存档，增强配置不写进原生存档格式。
-配套文件位于用户 EU4 文档目录的 regional-combat 文件夹。
-配套文件匹配存档完整 SHA256、绝对路径和游戏日期；不匹配时任务默认关闭。
-拆分后原军队保留配置，新军队默认关闭；合并保留主体军队配置。
-读档后会核对完整军队 ID 与当前本国陆军名单，重新建立运行期身份。
+任务设置作为本扩展的存档数据，由框架写在存档之外，按存档完整 SHA256、路径和日期绑定；
+对不上时任务默认关闭。拆分出的新军队默认关闭；合并后只保留主体军队的设置。
 
-当前限制
-- 只支持单人；尚未实现原生多人模式检测，不要通过本入口进入多人游戏。
-- 主军有跟随部队时暂不自动改令。可关闭军队面板的“允许附属”，待盟军脱离。
-- 被附属部队、战斗、围城、撤退、流亡、活动原生任务等上下文会阻挡自动改令。
-- 移动锁不会被强行解除；关闭任务可能等抵达下一省后才能停止。
-- 任务不会接管无法证明由它下达的已有路线，包括刚启用或读档后已有的路线；
-  会等待路线结束。手动接管始终优先。
-- 目标排序使用原生加权寻路所选路线的步数，不保证所有合法路线中的最少步数。
-  原生首选路线含海域时保守跳过，可能错过另一条陆路。
-- 敌军完整 ID 在一次会话内跟踪；极罕见的会话内 ID 复用尚未单独验证。
-- 原版隔离启动在 pops_api.dll 崩溃，未能实测用原版读档；只能确认扩展不改存档格式，
-  不能把这一结构保证说成已通过原版读档测试。
+限制
+- 只支持单人；框架尚未识别多人模式，不要在多人游戏中使用。
+- 战斗、围城、撤退、流亡、移动锁定、附属或有附属部队、原生任务中的军队不会自动改令。
+- 不接管不是本任务下达的已有路线（包括刚启用或读档时已有的路线），等它走完。
+- 目标排序用游戏寻路所选路线的步数，不保证最少步数；首选路线经过海域时跳过。
 
-部署与回退
-工具 tools/deploy_runtime.ps1 默认只检查，-Install 才安装到游戏目录的
-regional-combat-runtime 子目录。默认独立安装不修改原版和创意工坊 EXE。
-本机另以 tools/build_entry.ps1 构建的启动程序覆盖原路径 eu4.exe，原 EXE 已完整备份。
-入口通过 Windows PowerShell 启动运行时，并等待主机退出以保持启动进程生命周期。
-manifest.entryPointSha256 在此模式下验证入口；originalSha256 仍记录原版备份身份。
-资源通过明确的目录联接复用，界面、地图缓存和插件使用独立副本。
-Python/Frida 位于安装目录，不修改全局 PATH，不设置开机启动。
-本机回退需要先退出游戏，再运行交付目录的 Restore-OriginalEU4.ps1 恢复入口和清单。
-Steam 校验可能恢复原版入口；入口摘要改变后需重新验证。卸载前先关闭增强游戏。
+目录
+mod/                      Mod 本体（descriptor.mod、界面片段、资源、本地化）
+mod/eu4-harmony/          框架清单和注入到军队面板的界面片段；win64/ 放构建出的扩展 DLL
+mod/extension/            扩展的 Rust 工程（依赖 eu4-harmony/sdk）
+  src/lib.rs              任务、开关与设置界面、范围预览、存档数据
+  src/world.rs            用框架能力拼出决策核心的世界快照
+  src/core.rs             决策核心 C ABI 的 Rust 封装
+  src/localization.rs     中文文本；生成 mod/localisation/rc_l_english.yml
+  resources/source.zh.json 可编辑的中文原文
+src/                      C++ 决策核心（combat_core）及其 C ABI（core_bridge）
+tests/                    决策核心的 C++ 测试
+docs/                     逆向发现与需求。EU4 Harmony 框架的游戏能力即据此移植，地址为 1.37.5 布局下的 RVA
 
-开发验证
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-python -m unittest discover -s tests -p "test_*.py" -v
-node tests/test_native_combat_runtime.cjs
-其他 test_*.cjs 分别覆盖读取、原生命令、地图设置、保存边界和生命周期。
-实机证据和未覆盖边界见 docs/runtime-validation.txt。
+构建与测试
+cd mod\extension
+cargo test --release
+cargo build --release
+然后把 target\x86_64-pc-windows-msvc\release\regional_combat.dll 复制到 mod\eu4-harmony\win64\。
+C++ 决策核心的独立测试：powershell -ExecutionPolicy Bypass -File .\build.ps1
+修改中文原文后重新生成本地化文件：
+cargo test --release --lib localization::tests::regenerate -- --ignored
 
-源码
-src/combat_core.*：范围、目标、动作/反馈状态机。
-src/state_store.*、combat_session.*：外部状态及多部队生命周期抽象。
-src/core_bridge.*：外部主机调用核心的 C ABI。
-tools/combat_host.py：版本校验、原生脚本组合、核心执行与状态保存。
-tools/native_*.js：版本绑定的原生读取、设置、调度与命令桥接。
-tools/runtime_state_store.py：当前运行时配套文件及读档/保存身份绑定。
+开发时注册 Mod（在用户目录 mod\ 下写描述文件，之后在启动器里勾选）：
+powershell -ExecutionPolicy Bypass -File D:\Workspace\eu4-harmony\tools\dev-link.ps1 mod -Name regional-combat

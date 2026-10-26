@@ -35,8 +35,6 @@ function Build-Test([string]$Name, [string[]]$Sources, [string[]]$Libraries) {
     }
 }
 Build-Test 'combat_core_test' @('src\combat_core.cpp', 'tests\combat_core_test.cpp') @()
-Build-Test 'state_store_test' @('src\state_store.cpp', 'tests\state_store_test.cpp') @('bcrypt.lib', 'shell32.lib', 'ole32.lib')
-Build-Test 'combat_session_test' @('src\combat_core.cpp', 'src\state_store.cpp', 'src\combat_session.cpp', 'tests\combat_session_test.cpp') @('bcrypt.lib', 'shell32.lib', 'ole32.lib')
 $bridgeRoot = Join-Path $buildRoot 'core_bridge_test'
 New-Item -ItemType Directory -Force -Path $bridgeRoot | Out-Null
 $bridgeDll = Join-Path $bridgeRoot 'core_bridge.dll'
