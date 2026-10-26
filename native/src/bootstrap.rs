@@ -26,6 +26,8 @@ struct Configuration {
     ready_path: PathBuf,
     #[serde(default)]
     game_args: Vec<String>,
+    #[serde(default, rename = "game_dir")]
+    _game_dir: Option<PathBuf>,
 }
 static STARTED: AtomicBool = AtomicBool::new(false);
 fn hash(path: &std::path::Path) -> Result<String> {

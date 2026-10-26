@@ -2,7 +2,7 @@
 
 本目录提供 Windows x64 启动器 `regional-combat.exe` 和进程内模块 `regional_combat_native.dll`。运行时不需要 Python、Frida、JavaScript 宿主或独立的策略 DLL。Rust 负责启动、界面、游戏状态读取、命令提交和存档绑定；既有 C++ 决策核心、C++ SEH 适配层及 MinHook C 代码静态链接到原生模块。
 
-原生版已安装到本机游戏目录的 `regional-combat-native`，原路径 `eu4.exe` 已切换为原生启动器。旧运行目录和入口备份保留；具体部署身份与主菜单验收见本次部署记录。下文区分实机结果与仍未验证的边界。
+玩家安装说明见 `player-readme.txt`。0.3.0 分发包可直接复制到游戏根目录；旧的显式配置布局仍支持 `--config`，用于开发与隔离验证。
 
 ## 支持的基线
 
@@ -14,7 +14,41 @@
 
 启动器和 DLL 都核验该身份，各原生入口还检查机器码前缀。不同版本、Steam 原版或改动后的同名程序不属于支持范围。现有游戏资源、DLC、Mod 及中文字体插件属于游戏基线，需另行保留；增强模块不包含或替代这些组件。
 
-配置必须声明 `single_player: true`。这表示使用者确认单人模式，**不是已实现的原生多人模式检测或强制阻止机制**；目前的验证范围仅为单人游戏。
+显式配置必须声明 `single_player: true`；复制安装版自动生成这一单人声明。这表示使用者确认单人模式，**不是已实现的原生多人模式检测或强制阻止机制**；目前的验证范围仅为单人游戏。
+
+## 0.3.0 复制安装
+
+将玩家包内全部文件复制到现有游戏目录并覆盖，正常启动根目录 `eu4.exe`。
+不需要玩家填写 JSON、运行安装脚本或单独准备第三方底本。包内布局：
+
+```text
+eu4.exe
+regional-combat/
+  regional_combat_native.dll
+  THIRD_PARTY_NOTICES.txt
+  bin/eu4.exe
+interface/unitpanel_main.gui
+interface/regional_combat.gfx
+localisation/rc_l_english.yml
+区域战斗-安装说明.txt
+```
+
+根入口仍是原生启动器，子目录底本保持 `eu4.exe` 文件名，兼容已有汉化加载器。
+启动器以 Windows 原生 API 在私有运行目录建立到现有游戏资源目录的 junction，
+并同步根目录 DLL / TXT / JSON 文件，保留原有插件。不会复制整套游戏或启动脚本宿主。
+需要支持目录 junction 的本地 Windows 游戏盘及游戏目录写权限。
+
+用户目录优先读取现有 `userdir.txt`；没有或为空时使用 Windows Documents 已知文件夹
+（包含系统重定向）下的 `Paradox Interactive/Europa Universalis IV`。
+支持现有绝对路径和相对游戏根目录的路径；不默默修正 BOM、控制字符或引号。
+私有子目录的 `userdir.txt` 自动生成；根目录原文件不改写。
+内部运行记录自动保存在用户目录 `regional-combat/launcher-v3/<安装路径摘要>/`，
+不随包分发。底本、DLL 和界面资源仍先验证，再启动本次创建的子进程。
+`--check` 在复制安装布局下也会准备这些本地运行文件，但不启动游戏或加载钩子。
+
+复制覆盖无法在覆盖发生前自动备份旧入口。玩家说明明确了可选备份及 Steam 验证文件恢复方式。
+当前复制安装面向完整游戏及已有中文字体插件；不包含完整游戏资源、DLC 或个人存档。
+原有 `single_player=true` 声明由此单人产品布局自动生成，不代表新增了原生多人检测。
 
 ## 架构与边界
 
@@ -87,7 +121,7 @@ cargo test --locked --lib localization::tests
 
 ## 运行配置
 
-默认读取启动器旁的 `regional-combat.json`，也可使用 `--config` 指定绝对路径。以下仅为隔离安装布局示例，路径需替换为真实位置：
+复制安装版默认自动确定配置。以下显式配置用于开发/隔离布局：使用 `--config` 指定绝对路径；未检测到复制安装底本时保留启动器旁 `regional-combat.json` 的旧兼容入口。
 
 ```json
 {
@@ -162,16 +196,18 @@ Steam 原版的隔离进程 PID 65892 已成功读取上述普通存档副本，
 - 主线程工作量随范围和目标数增加；已有数量、时间和状态界限，但同步磁盘 I/O 的单次系统调用不能由这些界限强制中断。
 - 本版尚未完成所有边界场景、多版本基线、多人环境或长期游戏验证。
 
-## 分发组成
+## 打包
 
-`package.ps1` 需要 **PowerShell 7**，读取已构建的 release 产物及 Cargo 本地缓存中的依赖许可证。先完成构建，在本目录使用全新的目标目录：
+开发者使用 PowerShell 7，从本目录运行：
 
 ```powershell
-pwsh -NoProfile -File .\package.ps1 -Destination C:\EU4-packages\regional-combat-native
+pwsh -NoProfile -File ./package.ps1 -Destination C:/EU4-packages/RegionalCombat -BaselineExe C:/approved-baseline/eu4.exe
 ```
 
-目标已存在时脚本拒绝覆盖。缺少缓存依赖或其许可证时脚本报错；此前可能已创建部分输出，因此不能把该目录视为成功包。正常完成会包含启动器、原生 DLL、GUI/本地化资源、本文、`Cargo.lock`、`regional-combat.example.json`、依赖许可证及逐文件 SHA-256 的 `manifest.json`。
+脚本检查完整底本 SHA256，包含底本、启动入口、增强 DLL、三份界面资源、短安装说明和
+合并的完整第三方许可证。`Cargo.lock`、配置示例、源 JSON、开发文档、源码和构建缓存
+不进入玩家包；逐文件摘要写在玩家目录之外的 `<Destination>.manifest.json`，供发布校验。
+压缩时仅压缩玩家目录内的内容，使解压后可以直接看到 `eu4.exe` 和资源目录。
 
-包不包含 EU4 游戏、中文插件基线或本机实际配置。使用者需根据示例填写自己的 `regional-combat.json` 并准备相符的 `userdir.txt`。GUI 资源应放入经过核验的隔离游戏布局或安装流程指定的位置；仅复制 EXE/DLL 不会自动安装按钮资源。打包本身不执行正式部署。
-
-MinHook 的二进制分发需随附完整 [vendor/minhook/LICENSE.txt](vendor/minhook/LICENSE.txt)，包括其内嵌反汇编器的声明；其余 Rust/C++ 依赖按 `Cargo.lock` 和实际分发内容保留相应许可证材料。现有 EU4 游戏、第三方 unrestricted 程序及中文插件基线单独保留，本目录不授予这些组件的再分发权限。
+底本来自用户指定的第三方 unrestricted 程序；增强自身没有改写其磁盘字节。
+本包不包含完整游戏资源、DLC、中文字体插件或用户配置；依赖许可不代表第三方游戏底本的许可。

@@ -1,6 +1,6 @@
 //! Native Windows launcher. Injection is restricted to the Child created here.
 //! No attach-by-PID mode, game termination, DLL unload, scripts or runtime host.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -33,8 +33,10 @@ const APPROVED_SHA256: &str = "97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889c
 const INITIALIZER: &[u8] = b"RegionalCombatInitialize";
 const MAX_CONFIG: usize = 64 * 1024;
 const MAX_IMAGE: usize = 512 * 1024 * 1024;
+#[path = "portable.rs"]
+mod portable;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Config {
     schema_version: u32,
@@ -46,6 +48,8 @@ struct Config {
     ready_path: PathBuf,
     #[serde(default)]
     game_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game_dir: Option<PathBuf>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -419,6 +423,9 @@ fn validate(config_path: &Path) -> Result<Validated> {
     {
         return Err("game_exe must name eu4.exe".into());
     }
+    if let Some(dir) = &mut config.game_dir {
+        *dir = canonical_absolute(dir, "game_dir")?;
+    }
     config.log_path = output_path(&config.log_path, "log_path")?;
     config.ready_path = output_path(&config.ready_path, "ready_path")?;
     if same_path(&config.log_path, &config.ready_path)
@@ -460,6 +467,7 @@ fn validate(config_path: &Path) -> Result<Validated> {
     if !same_path(&actual, &config.user_dir) {
         return Err("userdir.txt does not match configured user_dir".into());
     }
+
     Ok(Validated {
         config_path,
         config,
@@ -536,10 +544,12 @@ fn reject_existing(game: &Path) -> Result<()> {
         return Err(winerror("Process32FirstW"));
     }
     loop {
-        if from_wide(&entry.szExeFile)
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("eu4.exe"))
-        {
+        if from_wide(&entry.szExeFile).file_name().is_some_and(|n| {
+            game.file_name().is_some_and(|g| {
+                n.to_string_lossy()
+                    .eq_ignore_ascii_case(&g.to_string_lossy())
+            })
+        }) {
             let process = Handle::new(
                 unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID) },
                 "Cannot verify existing EU4 instance",
@@ -788,7 +798,6 @@ fn report(config: &Config, event: &str, details: Value) -> Result<()> {
 }
 fn launch(verified: &Validated, game_args: &[OsString]) -> Result<Value> {
     let c = &verified.config;
-    let _lock = launch_lock(&c.game_exe)?;
     reject_existing(&c.game_exe)?;
     // Reuse only a proven product record from a finished/different process.
     // No deletion: the initialized DLL overwrites it after successful startup.
@@ -802,7 +811,11 @@ fn launch(verified: &Validated, game_args: &[OsString]) -> Result<Value> {
     let mut child = Command::new(&c.game_exe)
         .args(&c.game_args)
         .args(game_args)
-        .current_dir(c.game_exe.parent().ok_or("No game directory")?)
+        .current_dir(
+            c.game_dir
+                .as_deref()
+                .unwrap_or(c.game_exe.parent().ok_or("No game directory")?),
+        )
         .spawn()
         .map_err(|e| format!("Start game: {e}"))?;
     let pid = child.id();
@@ -958,15 +971,31 @@ fn parse_args(args: &[OsString]) -> Result<Arguments> {
 }
 pub fn run_args(args: &[OsString]) -> Result<Value> {
     let args = parse_args(args)?;
+    let root = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .ok_or("Launcher has no parent")?
+        .to_path_buf();
+    let automatic = args.config.is_none() && root.join(portable::BASE_NAME).is_file();
+    // Keep preparation and child initialization under the same per-game lock.
+    let setup_lock = if automatic {
+        Some(launch_lock(&canonical_absolute(
+            &root.join(portable::BASE_NAME),
+            "game",
+        )?)?)
+    } else {
+        None
+    };
     let config_path = match args.config {
         Some(path) => path,
-        None => std::env::current_exe()
-            .map_err(|e| e.to_string())?
-            .parent()
-            .ok_or("Launcher has no parent")?
-            .join("regional-combat.json"),
+        None if automatic => portable::prepare(&root)?,
+        None => root.join("regional-combat.json"),
     };
     let verified = validate(&config_path)?;
+    let _lock = match setup_lock {
+        Some(lock) => lock,
+        None => launch_lock(&verified.config.game_exe)?,
+    };
     if args.check {
         return Ok(
             json!({"ok":true,"checked_only":true,"game_exe":verified.config.game_exe,"dll_path":verified.config.dll_path,"user_dir":verified.config.user_dir,"sha256":APPROVED_SHA256,"initializer_rva":verified.initializer_rva,"dll_image_size":verified.dll_image_size}),
