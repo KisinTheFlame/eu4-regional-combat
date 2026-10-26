@@ -34,6 +34,12 @@
 
 任务以选定军队与固定中心记录，范围按地理邻接步数计算；范围计算不以要塞控制区切割。实际移动仍使用游戏自己的寻路与命令条件。目标在提交命令前再次核验，因此敌军离开原位置、消失或超出范围时，旧目标命令会被拒绝。
 
+### 0.2.3 按钮说明与设置背景
+
+区域按钮使用原生悬停提示流程显示中文功能说明，文字来自 `resources/localisation/source.zh.json` 的 `tooltip_lines`。范围设置增加原版对话框同款深色边框背景，随设置打开、应用或取消显示和隐藏。
+
+更新时必须同步安装 `resources/interface/unitpanel_main.gui` 和新增的 `resources/interface/regional_combat.gfx` 到实际游戏的 `interface` 目录；仅替换 DLL 不足以更新背景。两份资源随分发包提供。
+
 ### 0.2.2 Steam / Paradox 启动兼容
 
 安装时，游戏根目录的 `eu4.exe` 是 `regional-combat.exe` 的改名副本；它启动 `regional-combat-native/game/eu4.exe`，加载增强 DLL 后退出。通常直接从 Steam 启动即可，无需另外打开 `regional-combat.exe`。
@@ -134,7 +140,7 @@ cargo test --locked --lib localization::tests
 - 同一普通局使用中文文件名保存，观察到原生保存完成与 `sidecar-saved` 事件。
 - PID 77072 成功读取中文文件名的普通存档，恢复关闭状态的半径 6 配置。随后保存启用状态的新存档 `1445_03_02`，PID 34076 再次读取后恢复启用状态、半径 6、中心省份 1213，并显示范围预览。
 - 手动行军触发 `external-movement-dispatch`，对应任务关闭已实测。
-- 紧凑的“区域”按钮、应用、取消、设置标题及半径中文已通过实机显示验证。`pdx_tooltip` 字段在 PID 58088 实测仍未显示悬停提示，完整操作说明随程序附带；未声称提示已完成。
+- 紧凑的“区域”按钮、应用、取消、设置标题及半径中文已通过实机显示验证。旧版静态 `pdx_tooltip` 在 PID 58088 未显示；0.2.3 已通过原生提示回调显示中文说明，详见 `../docs/ui-polish-validation.md`。
 - 发光控件的原生可见性变化 `0→1→0` 及原生动画边框资源已核验；尚未从画面证实预期的小光点移动效果。
 - 0.2.2 `cargo test --locked --all-targets`：65 项库测试和 11 项启动器测试通过；1 项显式资源生成测试默认忽略。新增 Paradox 参数原样转发及错误信息不回显敏感值的测试。Shift/Ctrl 的步长与优先级通过自动测试，但本次自动化工具不支持持续按住修饰键再点击，尚未实机验收该组合。
 

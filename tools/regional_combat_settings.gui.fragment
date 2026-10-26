@@ -1,7 +1,14 @@
 # Insert directly inside single_unitpanel alongside regional_combat_button.
 # These are independent root-owned controls, not the vanilla mission window.
-# Runtime registration must immediately hide all four buttons and leave text empty.
+# Runtime registration hides the background and four buttons and leaves text empty.
 # Positions assume the existing panel; validate clipping at the user's resolution.
+# Requires native/resources/interface/regional_combat.gfx.
+# Declare the background first so every setting control is drawn/hit-tested above it.
+guiButtonType = {
+    name = "rc_settings_background"
+    position = { x=480 y=20 }
+    quadTextureSprite = "GFX_rc_settings_background"
+}
 instantTextBoxType = {
     name = "rc_settings_title"
     position = { x=500 y=35 }

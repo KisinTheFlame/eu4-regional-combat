@@ -3,6 +3,14 @@
   "encoding_scope": "Printable ASCII and CJK Unified Ideographs U+4E00..U+9FFF only",
   "title": "区域战斗",
   "radius_prefix": "半径 ",
+  "tooltip_lines": [
+    "左键: 开启或关闭区域战斗.",
+    "右键: 设置半径并预览范围.",
+    "以启用位置为固定中心, 自动追击范围内可见敌军, 收复本国失陷省份; 无目标时返回中心.",
+    "范围按省份地理距离计算; 实际行军仍遵守通行和要塞规则.",
+    "半径每次调整 1; Shift 调整 5, Ctrl 调整 10.",
+    "应用保存设置, 取消放弃修改. 手动下令或战败会关闭任务."
+  ],
   "entries": [
     { "key": "RC_BUTTON", "text": "区域" },
     { "key": "RC_APPLY", "text": "应用" },

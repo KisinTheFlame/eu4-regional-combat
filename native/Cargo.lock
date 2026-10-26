@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "regional-combat-native"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "cc",
  "serde",

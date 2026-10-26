@@ -43,6 +43,7 @@ pub fn encode(text: &str) -> Result<Vec<u8>> {
 struct Source {
     title: String,
     radius_prefix: String,
+    tooltip_lines: Vec<String>,
     entries: Vec<Entry>,
 }
 #[derive(Deserialize)]
@@ -52,6 +53,25 @@ struct Entry {
 }
 fn source() -> Result<Source> {
     serde_json::from_str(SOURCE).map_err(|e| format!("Invalid Chinese label source: {e}"))
+}
+
+/// Native tooltip body uses actual line breaks; encode each supported text line
+/// separately so arbitrary control characters remain rejected by encode().
+pub fn tooltip() -> Result<(Vec<u8>, Vec<u8>)> {
+    let source = source()?;
+    // EU4 formatting marker (CP1252 section sign), not a font escape.
+    let mut body = b"\xa7Y".to_vec();
+    body.extend(encode(&source.title)?);
+    body.extend_from_slice(b"\xa7!");
+    for line in source.tooltip_lines {
+        body.push(b'\n');
+        body.extend(encode(&line)?);
+    }
+    if body.is_empty() || body.len() > 4096 {
+        return Err("Tooltip body outside supported size".into());
+    }
+    // +32 is a delayed section, not a heading. Keep all help in the main body.
+    Ok((Vec::new(), body))
 }
 
 /// Native text setter takes raw plugin-encoded bytes in a 15-byte SSO string.

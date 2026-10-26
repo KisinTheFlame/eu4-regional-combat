@@ -159,6 +159,8 @@ struct Binding {
     controls: Vec<Control>,
     texts: [usize; 2],
     rendered: [Vec<u8>; 2],
+    settings_background: usize,
+    settings_background_observation: Option<bool>,
     glow: usize,
     glow_show: usize,
     glow_hide: usize,
@@ -200,6 +202,7 @@ impl Default for NativeState {
     }
 }
 static MEM: OnceLock<Memory> = OnceLock::new();
+static TOOLTIP: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
 static NATIVE: OnceLock<Mutex<NativeState>> = OnceLock::new();
 fn native() -> &'static Mutex<NativeState> {
     NATIVE.get_or_init(|| Mutex::new(NativeState::default()))
@@ -209,6 +212,80 @@ fn memory() -> Result<Memory> {
 }
 fn report_error(where_: &str, error: String) {
     crate::emit(json!({"source":"native-ui","event":"error","where":where_,"error":error}));
+}
+
+// The panel's native tooltip dispatcher constructs the caller-owned aggregate:
+// primary MSVC string at +0, delayed string at +32, followed by native flags.
+// Append copies our borrowed encoded bytes using the game's own allocator.
+// Only fill its empty result for our bound button, never replace other tooltips.
+extern "C" fn tooltip_after(frame: *mut HookFrame) {
+    guarded("tooltip", || {
+        let frame = unsafe { &*frame };
+        if frame.fault != 0 || frame.result != frame.args[1] {
+            return Ok(());
+        }
+        let m = memory()?;
+        {
+            // Native callbacks can occur inside GUI work; do not reenter a lock.
+            let Ok(n) = native().try_lock() else {
+                return Ok(());
+            };
+            let Some(b) = n.binding.as_ref() else {
+                return Ok(());
+            };
+            if n.fatal.is_some()
+                || !b.complete
+                || frame.args[0] != b.panel
+                || frame.args[2] != b.controls[0].button
+                || !visible(m, b)?
+                || selected(m, b.panel)?.is_none()
+            {
+                return Ok(());
+            }
+        }
+        if thread_id() != lock(preview())?.thread {
+            return Err("Tooltip thread changed".into());
+        }
+        let output = frame.args[1];
+        m.readable(output, 64)?;
+        for offset in [0, 32] {
+            if m.u64(output + offset + 16)? != 0 || m.u64(output + offset + 24)? != 15 {
+                return Err("Custom tooltip output was not an empty native string".into());
+            }
+        }
+        let (delayed, body) = TOOLTIP.get().ok_or("Tooltip text missing")?;
+        for (offset, bytes) in [(0, body), (32, delayed)] {
+            if bytes.is_empty() {
+                continue;
+            }
+            m.call(
+                m.at(0x932f0),
+                &[output + offset, bytes.as_ptr() as usize, bytes.len()],
+            )?;
+            let string = output + offset;
+            let length = m.u64(string + 16)? as usize;
+            let capacity = m.u64(string + 24)? as usize;
+            if length != bytes.len() || capacity < length {
+                return Err("Native tooltip text length mismatch".into());
+            }
+            let data = if capacity <= 15 {
+                string
+            } else {
+                m.ptr(string)?
+            };
+            if m.bytes(data, length)? != *bytes {
+                return Err("Native tooltip text copy mismatch".into());
+            }
+        }
+        // Log once, so hovering does not create per-frame I/O.
+        static VERIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !VERIFIED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            crate::emit(
+                json!({"event":"ui-tooltip-verified","body_bytes":body.len(),"delayed_bytes":delayed.len()}),
+            );
+        }
+        Ok(())
+    });
 }
 fn guarded(where_: &str, f: impl FnOnce() -> Result<()> + std::panic::UnwindSafe) {
     match std::panic::catch_unwind(f) {
@@ -725,10 +802,15 @@ impl Ui {
     }
     pub fn install_with_labels(memory: Memory, labels: UiLabels) -> Result<Self> {
         labels.validate()?;
+        TOOLTIP
+            .set(crate::localization::tooltip()?)
+            .map_err(|_| "Tooltip already initialized")?;
         if MEM.set(memory).is_err() {
             return Err("UI already installed in this DLL lifetime".into());
         }
         for (rva, prefix) in [
+            (0x1453b70, "48 89 5c 24 08 48 89 74 24 10 55 57 41 54 41 56"),
+            (0x932f0, "48 89 5c 24 18 55 56 57 41 55 41 56 48 83 ec 20"),
             (0x144f560, "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 41"),
             (0x1450580, "40 53 48 83 ec 40 48 8b d9 48 8b 05 e8 f8 ee 00"),
             (0x10b5670, "48 89 5c 24 08 57 48 83 ec 20 8b da 48 8b f9 e8"),
@@ -749,6 +831,7 @@ impl Ui {
         crate::hooks::observe(memory.at(0x144f560), 2, Some(panel_destroy), None)?;
         crate::hooks::observe(memory.at(0x10b5670), 2, Some(button_destroy), None)?;
         crate::hooks::observe(memory.at(0x1450580), 1, Some(panel_recreate), None)?;
+        crate::hooks::observe(memory.at(0x1453b70), 3, None, Some(tooltip_after))?;
         // Color fill and renderer:(this,int32,uint32)->void; secondary:(ptr,uint32)->void.
         // work/native-range/pseudocode6.txt / pseudocode5.txt / pseudocode7.txt.
         crate::hooks::observe(memory.at(0x12fd9b0), 3, Some(fill_before), Some(fill_after))?;
@@ -907,6 +990,8 @@ impl Ui {
             controls: vec![],
             texts: [0; 2],
             rendered: [vec![], vec![]],
+            settings_background: 0,
+            settings_background_observation: None,
             glow: 0,
             glow_show: 0,
             glow_hide: 0,
@@ -914,6 +999,19 @@ impl Ui {
             complete: false,
         };
         n.next_generation += 1;
+        // The stock dialog uses a GUI button as its background too. It blocks
+        // clicks on the map but has no subscribed action, unlike our controls.
+        b.settings_background = lookup(m, root, 0x68, b"rc_settings_background\0")?;
+        if b.settings_background == 0 || m.ptr(b.settings_background)? != m.at(BUTTON_VT) {
+            return Err("Settings background missing/wrong GUI type".into());
+        }
+        let background_name = m.call(
+            virtual_target(m, b.settings_background, 0xa0)?,
+            &[b.settings_background],
+        )?;
+        if text_bytes(m, background_name)? != b"rc_settings_background" {
+            return Err("Settings background lookup returned fallback".into());
+        }
         for name in NAMES {
             let button = lookup(m, root, 0x68, name)?;
             if button == 0 || m.ptr(button)? != m.at(BUTTON_VT) {
@@ -1007,6 +1105,30 @@ impl Ui {
             return Ok(());
         };
         let entry_visible = self.selected.is_some() && visible(m, b)?;
+        let settings_open = self.draft.is_some() && entry_visible;
+        let background_slot = if settings_open { 0x88 } else { 0x90 };
+        let background_target = m.at(if settings_open { 0x15aeb30 } else { 0x15aead0 });
+        if m.ptr(b.settings_background)? != m.at(BUTTON_VT)
+            || virtual_target(m, b.settings_background, background_slot)? != background_target
+        {
+            return Err("Settings background visibility ABI changed".into());
+        }
+        if (m.u8(b.settings_background + 0xc5)? != 0) != settings_open {
+            m.call(background_target, &[b.settings_background])?;
+        }
+        let background_visible = m.u8(b.settings_background + 0xc5)? != 0;
+        if background_visible != settings_open {
+            return Err("Settings background visibility did not apply".into());
+        }
+        if b.settings_background_observation != Some(background_visible) {
+            b.settings_background_observation = Some(background_visible);
+            crate::emit(json!({
+                "event": "ui-settings-background-state",
+                "panel": b.panel,
+                "background": b.settings_background,
+                "visible": background_visible,
+            }));
+        }
         if let Some(entry) = b.controls.first() {
             if (m.u8(entry.button + 0xc5)? != 0) != entry_visible {
                 button_call(

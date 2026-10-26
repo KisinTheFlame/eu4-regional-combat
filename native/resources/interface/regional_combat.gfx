@@ -1,0 +1,10 @@
+spriteTypes = {
+    # Same framed dark surface as the game's own opaque_blue dialog background.
+    # Keep the stock texture; only the target dimensions are specific to RC.
+    corneredTileSpriteType = {
+        name = "GFX_rc_settings_background"
+        size = { x=330 y=150 }
+        textureFile = "gfx/interface/tiles_dialog.dds"
+        borderSize = { x=32 y=32 }
+    }
+}

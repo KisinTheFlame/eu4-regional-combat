@@ -1,9 +1,15 @@
 # Native UI resources
 
 `interface/unitpanel_main.gui` is copied from the isolated test stage. Only the
-custom regional-combat text keys and tooltip were changed, and a separate
+custom regional-combat controls were changed, and a separate
 `regional_combat_button_glow` icon was added at the existing RC button position
 `x=464, y=325`. Original game controls retain their layout.
+
+Version 0.2.3 adds `rc_settings_background`, before the editor's text and buttons
+in draw order. Install both `unitpanel_main.gui` and `regional_combat.gfx`; the
+new GFX resource reuses the game's `tiles_dialog.dds` as a 330x150 framed surface.
+No additional texture is distributed. Native visibility follows the editor
+draft; the background button has no command subscription and consumes map clicks.
 
 `localisation/source.zh.json` is the editable UTF-8 Chinese source. The shipped
 `localisation/rc_l_english.yml` is UTF-8 with BOM and an English localization
@@ -37,8 +43,12 @@ points against the upstream decoder arithmetic, string capacity, resource byte
 identity, the captured mod sample, valid UTF-8 file encoding, and the GUI
 localization/glow references. Direct title/radius and corrected button labels
 passed isolated native tests. The shortened `区域` label fits on one line.
-The custom static tooltip still did not appear in the PID 58088 live test,
-including with `pdx_tooltip`; instructions are supplied in the user guide.
+The static tooltip did not appear in the historical PID 58088 live test.
+Version 0.2.3 fills the native panel tooltip result for our bound button only.
+`tooltip_lines` are encoded directly into native text, joined with line breaks,
+and preceded by the game's gold-title formatting. The native string append
+routine copies the bytes using the game allocator; no Rust allocation is passed
+to the game's destructor. The delayed section remains empty.
 The resources are installed in the production native layout.
 
 ## Enabled-state appearance
