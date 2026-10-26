@@ -1,5 +1,29 @@
 # Configuration error investigation — 2026-10-26
 
+## Follow-up: 0.3.1 configuration synchronization fix
+
+The user's later screenshots confirm the affected friend installed 0.3.0 and
+has a root `cream_api.ini`, replacement `steam_api64.dll` and original
+`steam_api64_o.dll`. The portable preparation copied root DLLs but omitted INI
+and CFG files. This is a confirmed layout defect and matches the missing-config
+symptom; the exact dialog's emitting DLL and the friend's successful gameplay
+have not been directly observed.
+
+Added harmless byte fixtures to the executable-level regression script. Before
+the fix, a complete copied layout passed `--check` while the test failed with
+`Existing plugin configuration missing beside child game: cream_api.ini`.
+After adding INI/CFG to the existing case-insensitive synchronization list, it
+passes: all fixtures are byte-identical (including BOMs), original root files
+remain unchanged, and later edits are copied on the next invocation. No plugin
+configuration is generated or included in the release archive.
+
+0.3.1 release build, all 79 existing tests, formatting checks and the packaged
+entry's copy-layout regression pass. The ZIP has exactly eight files, each
+matching its external publisher manifest. This validates preparation and file
+placement; the friend's component-specific startup still needs confirmation.
+
+## Earlier investigation (before the directory screenshots)
+
 The user supplied a dialog titled `ERROR !` with the exact message
 `Unable to locate the configuration file`. Its origin remains unconfirmed.
 This is different from the regional-combat launcher's `EU4 Regional Combat`

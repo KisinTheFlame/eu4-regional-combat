@@ -35,6 +35,16 @@ if ($BundleZip) {
     }
     $userRoot = [IO.Path]::GetFullPath((Join-Path $probeRoot 'isolated-user'))
     [IO.File]::WriteAllText((Join-Path $fullRoot 'userdir.txt'), $userRoot)
+    # Harmless byte fixtures for existing third-party configuration formats.
+    # These are not functional plugin settings and never enter the player ZIP.
+    $configFixtures = @{
+        'cream_api.ini' = [byte[]](0x3B, 0x20, 0x74, 0x65, 0x73, 0x74, 0x0D, 0x0A)
+        'another-plugin.INI' = [byte[]](0xEF, 0xBB, 0xBF, 0x3B, 0x20, 0xE4, 0xB8, 0xAD)
+        'renderer.CfG' = [byte[]](0xFF, 0xFE, 0x3B, 0, 0x0D, 0, 0x0A, 0)
+    }
+    foreach ($name in $configFixtures.Keys) {
+        [IO.File]::WriteAllBytes((Join-Path $fullRoot $name), $configFixtures[$name])
+    }
     if ((Test-Path -LiteralPath (Join-Path $fullRoot 'regional-combat.json')) -or (Test-Path -LiteralPath $userRoot)) {
         throw 'Full-copy fixture must start without configuration or user data.'
     }
@@ -48,4 +58,27 @@ if ($BundleZip) {
         throw 'Full-copy startup did not generate its internal configuration.'
     }
     Write-Output 'full-copy PASS: no existing config; runtime.json generated automatically; game not launched.'
+    function Assert-PluginConfigs {
+        foreach ($name in $configFixtures.Keys) {
+            $source = Join-Path $fullRoot $name
+            $target = Join-Path $fullRoot ('regional-combat\bin\' + $name)
+            if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+                throw "Existing plugin configuration missing beside child game: $name"
+            }
+            $expected = [Convert]::ToBase64String($configFixtures[$name])
+            if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($source)) -ne $expected -or
+                [Convert]::ToBase64String([IO.File]::ReadAllBytes($target)) -ne $expected) {
+                throw "Existing plugin configuration changed or out of date: $name"
+            }
+        }
+    }
+    Assert-PluginConfigs
+    Write-Output 'plugin-configs PASS: INI/CFG contents preserved byte-for-byte beside child game.'
+    # An existing user's subsequent configuration edits must reach the next launch.
+    $configFixtures['cream_api.ini'] = [Text.Encoding]::UTF8.GetBytes('; updated test fixture')
+    [IO.File]::WriteAllBytes((Join-Path $fullRoot 'cream_api.ini'), $configFixtures['cream_api.ini'])
+    $process = Start-Process -FilePath (Join-Path $fullRoot 'eu4.exe') -ArgumentList '--check' -WindowStyle Hidden -Wait -PassThru -RedirectStandardError $stderr -RedirectStandardOutput $stdout
+    if ($process.ExitCode -ne 0) { throw (Get-Content -LiteralPath $stderr -Raw) }
+    Assert-PluginConfigs
+    Write-Output 'plugin-config-refresh PASS: root configuration edits synchronized on next launch.'
 }

@@ -248,7 +248,10 @@ pub(super) fn prepare(root: &Path) -> Result<PathBuf> {
         if entry.path().is_dir() && !name.starts_with('.') {
             junction(&entry.path(), &game_dir.join(entry.file_name()))?;
         } else if entry.path().extension().is_some_and(|e| {
-            ["dll", "txt", "json"]
+            // Existing root plugins can resolve their settings beside the
+            // child EXE/DLL rather than against the inherited working directory.
+            // Preserve those files verbatim, including their original encoding.
+            ["dll", "txt", "json", "ini", "cfg"]
                 .iter()
                 .any(|x| e.eq_ignore_ascii_case(x))
         }) {
