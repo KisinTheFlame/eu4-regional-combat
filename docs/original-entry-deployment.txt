@@ -1,0 +1,21 @@
+2026-10-26 用户要求直接覆盖原版程序
+
+原安装根目录的 eu4.exe 已替换为 enhanced_entry.cpp 构建的 Windows 启动程序。
+真实 unrestricted 游戏和完整运行时仍位于 regional-combat-runtime；入口调用其
+Start-EnhancedEU4.ps1 -WaitForGame。无需另找快捷方式，入口进程保持到主机退出。
+原版完整 EXE、此前启动脚本和部署清单已备份至交付目录
+eu4-program-backups/20261026-entry-overwrite。创意工坊底本及原始存档不变。
+
+启动器验证新增的 manifest.entryPointSha256，原版原摘要保留用于备份验证。
+Windows PowerShell 5.1 兼容修正：在脚本体内确定 PSScriptRoot，避免默认参数阶段
+的空值；优先使用当前 PSHOME 的模块，避免从 PowerShell 7 继承不兼容模块路径。
+仅修改启动进程环境，不修改全局 PATH 或系统 PowerShell 配置。
+
+实际从原路径启动入口 38928 后，游戏 57324 与主机 20820 运行，收到
+installationReady:true、settings:true、combat:true；未通过直接调用脚本代替入口验收。
+主菜单视觉验收另记录于交付目录的 eu4-original-entry-deployment.json。
+窗口参数透传尚未实现；本入口只提供默认单人启动，不支持原游戏额外命令行选项。
+未单独实测从 Steam/Paradox 启动器按钮发起；已经验证原根目录 EXE 本身。
+
+回退脚本 Restore-OriginalEU4.ps1 先检查游戏已退出、备份与当前入口摘要，
+再恢复原 EXE 和清单；保留本次修正后的增强脚本及其匹配摘要，使独立快捷方式仍可用。

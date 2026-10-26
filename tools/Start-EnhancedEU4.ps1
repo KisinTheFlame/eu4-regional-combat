@@ -1,7 +1,11 @@
 [CmdletBinding()]
-param([string]$RuntimeRoot = (Split-Path -Parent $PSScriptRoot))
+param([string]$RuntimeRoot, [switch]$WaitForGame)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+# A native entry launched from PowerShell 7 can inherit its incompatible module
+# search path. Prefer this host's own modules without changing global settings.
+$env:PSModulePath = (Join-Path $PSHOME 'Modules') + [IO.Path]::PathSeparator + $env:PSModulePath
+if (-not $RuntimeRoot) { $RuntimeRoot = Split-Path -Parent $PSScriptRoot }
 $RuntimeRoot = [IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
 try {
     $manifest = Get-Content -LiteralPath (Join-Path $RuntimeRoot 'manifest.json') -Raw | ConvertFrom-Json
@@ -9,7 +13,9 @@ try {
     if ($status.state -ne 'complete' -or $manifest.schema -ne 1 -or $manifest.singlePlayerOnly -ne $true -or $manifest.runtimeRoot -ine $RuntimeRoot) { throw 'Installation is incomplete or manifest location is invalid.' }
     $exe = Join-Path $RuntimeRoot 'game\eu4.exe'
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.approvedExeSha256) { throw 'Enhanced EXE identity changed; deployment must be revalidated.' }
-    if ((Get-FileHash -LiteralPath $manifest.originalExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $manifest.originalSha256) { throw 'Original EU4 was updated. Shared game resources require revalidation before launching this enhancement.' }
+    $expectedEntryHash = $manifest.originalSha256
+    if ($manifest.PSObject.Properties.Name -contains 'entryPointSha256') { $expectedEntryHash = $manifest.entryPointSha256 }
+    if ((Get-FileHash -LiteralPath $manifest.originalExe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedEntryHash) { throw 'EU4 entry executable was changed. Shared game resources require revalidation before launching this enhancement.' }
     foreach ($file in $manifest.files | Where-Object { $_.kind -in @('app', 'host', 'config') }) {
         $path = [IO.Path]::GetFullPath((Join-Path $RuntimeRoot $file.path))
         if (-not $path.StartsWith($RuntimeRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Manifest file escaped installation.' }
@@ -47,9 +53,14 @@ try {
         }
     } until ($ready -or [DateTime]::UtcNow -ge $startupDeadline)
     if (-not $ready) { throw "Enhancement startup has not been confirmed. Do not load a game yet. Details: $stderr" }
+    if ($WaitForGame) {
+        $process.WaitForExit()
+    }
 } catch {
     # The shortcut is hidden, so report startup failures in an ordinary dialog.
+    $failureMessage = $_.Exception.Message
+    try { [IO.File]::WriteAllText((Join-Path $RuntimeRoot 'logs\startup-error.txt'), ($_ | Out-String), [Text.UTF8Encoding]::new($false)) } catch { }
     Add-Type -AssemblyName System.Windows.Forms
-    [Windows.Forms.MessageBox]::Show($_.Exception.Message, 'EU4 enhancement startup', 'OK', 'Error') | Out-Null
+    [Windows.Forms.MessageBox]::Show($failureMessage, 'EU4 enhancement startup', 'OK', 'Error') | Out-Null
     throw
 }

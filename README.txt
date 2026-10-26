@@ -3,14 +3,16 @@ EU4 区域自动作战增强（单人实验版）
 
 基于用户指定的 unrestricted 改版 EXE，通过独立启动器加载增强运行时。
 不是把另一个基础 EXE 复制过去就算完成：启动器会同时加载军队按钮、范围预览、
-逐日决策、原生移动/停止命令和存档配套状态。直接运行 eu4.exe 不会加载增强。
+逐日决策、原生移动/停止命令和存档配套状态。不要直接运行 runtime/game 内的游戏 EXE；
+原安装根目录的 eu4.exe 已是增强启动入口。
 
 支持底本
 SHA256 97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e
 只接受此版本。原版更新导致共享资源变化后，启动器会拒绝运行，需重新验证。
 
 使用
-通过 Start Enhanced EU4 快捷方式启动，只进入单人游戏。
+当前安装已按用户要求覆盖原路径 eu4.exe 为增强启动程序；直接从原入口启动即可。
+Start Enhanced EU4 快捷方式也可用。只进入单人游戏。
 选择一支自己的陆军，左键 RC 启用/关闭；右键 RC 调整半径并预览、应用或取消。
 默认半径 5，以启用当时的位置为固定中心。手动右键行军会立即关闭该部队的任务。
 范围按省份地理相邻步数计算，忽略要塞/控制区；实际移动仍受原生合法路线限制。
@@ -40,10 +42,14 @@ SHA256 97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e
 
 部署与回退
 工具 tools/deploy_runtime.ps1 默认只检查，-Install 才安装到游戏目录的
-regional-combat-runtime 子目录。原版 EXE 和创意工坊 EXE 保留不变。
+regional-combat-runtime 子目录。默认独立安装不修改原版和创意工坊 EXE。
+本机另以 tools/build_entry.ps1 构建的启动程序覆盖原路径 eu4.exe，原 EXE 已完整备份。
+入口通过 Windows PowerShell 启动运行时，并等待主机退出以保持启动进程生命周期。
+manifest.entryPointSha256 在此模式下验证入口；originalSha256 仍记录原版备份身份。
 资源通过明确的目录联接复用，界面、地图缓存和插件使用独立副本。
 Python/Frida 位于安装目录，不修改全局 PATH，不设置开机启动。
-回到原来的 Steam/原版启动方式即可不加载增强。卸载前先关闭增强游戏。
+本机回退需要先退出游戏，再运行交付目录的 Restore-OriginalEU4.ps1 恢复入口和清单。
+Steam 校验可能恢复原版入口；入口摘要改变后需重新验证。卸载前先关闭增强游戏。
 
 开发验证
 powershell -ExecutionPolicy Bypass -File .\build.ps1
