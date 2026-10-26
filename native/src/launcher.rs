@@ -976,7 +976,19 @@ pub fn run_args(args: &[OsString]) -> Result<Value> {
         .parent()
         .ok_or("Launcher has no parent")?
         .to_path_buf();
-    let automatic = args.config.is_none() && root.join(portable::BASE_NAME).is_file();
+    // Only a real legacy configuration opts into the old implicit layout.
+    // A partial copy install must never masquerade as a missing JSON file,
+    // including when an older installation left a config beside the entry.
+    let legacy_config = root.join("regional-combat.json");
+    let automatic = args.config.is_none()
+        && (root.join("regional-combat").exists() || !legacy_config.is_file());
+    if automatic && !root.join(portable::BASE_NAME).is_file() {
+        return Err(format!(
+            "安装文件不完整：缺少 {}。\n请将压缩包内的全部文件及文件夹复制到游戏目录并保持目录结构，再启动游戏根目录的 eu4.exe；不需要创建配置文件。\n当前启动目录：{}",
+            portable::BASE_NAME,
+            root.display()
+        ));
+    }
     // Keep preparation and child initialization under the same per-game lock.
     let setup_lock = if automatic {
         Some(launch_lock(&canonical_absolute(
@@ -989,7 +1001,7 @@ pub fn run_args(args: &[OsString]) -> Result<Value> {
     let config_path = match args.config {
         Some(path) => path,
         None if automatic => portable::prepare(&root)?,
-        None => root.join("regional-combat.json"),
+        None => legacy_config,
     };
     let verified = validate(&config_path)?;
     let _lock = match setup_lock {
