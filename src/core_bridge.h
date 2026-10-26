@@ -3,7 +3,8 @@
 
 #include <stdint.h>
 
-/* Windows x64 host DLL only. Do not inject this library into the game.
+/* Windows x64 decision ABI: usable by the external test host or statically
+ * linked into the native adapter. It never reads or writes game memory itself.
  * Caller owns all input/output memory and must keep it valid throughout a call.
  * Null/count checks do not validate arbitrary addresses. No SEH pointer probing.
  * Arrays and UTF-8 strings are copied, never retained; strings are length-delimited.

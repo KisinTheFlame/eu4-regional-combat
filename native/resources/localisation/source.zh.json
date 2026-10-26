@@ -1,0 +1,12 @@
+{
+  "encoding_source": "https://github.com/matanki-saito/EU4dll/blob/master/Plugin64/escape_tool.cpp",
+  "encoding_scope": "Printable ASCII and CJK Unified Ideographs U+4E00..U+9FFF only",
+  "title": "区域战斗",
+  "radius_prefix": "半径 ",
+  "entries": [
+    { "key": "RC_BUTTON", "text": "区域" },
+    { "key": "RC_APPLY", "text": "应用" },
+    { "key": "RC_CANCEL", "text": "取消" },
+    { "key": "RC_TOOLTIP", "text": "左键开启或关闭区域战斗, 右键设置范围并预览. 半径按钮每次调整 1, 按住 Shift 调整 5, 按住 Ctrl 调整 10. 点击应用保存设置, 取消放弃草稿." }
+  ]
+}
