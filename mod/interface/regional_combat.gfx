@@ -1,10 +1,8 @@
 spriteTypes = {
-    # Same framed dark surface as the game's own opaque_blue dialog background.
-    # Keep the stock texture; only the target dimensions are specific to RC.
-    corneredTileSpriteType = {
+    # Radius editor background: the army panel's own settings-popup texture,
+    # shortened to 348x160 (see extension/tools/settings_background.py).
+    spriteType = {
         name = "GFX_rc_settings_background"
-        size = { x=330 y=150 }
-        textureFile = "gfx/interface/tiles_dialog.dds"
-        borderSize = { x=32 y=32 }
+        texturefile = "gfx/interface/rc_settings_background.dds"
     }
 }

@@ -27,6 +27,7 @@ EU4 区域自动作战（EU4 Harmony Mod）
 目录
 mod/                      Mod 本体（descriptor.mod、界面片段、资源、本地化）
 mod/eu4-harmony/          框架清单和注入到军队面板的界面片段；win64/ 放构建出的扩展 DLL
+mod/gfx/interface/        半径设置框背景（由 extension/tools/settings_background.py 从原版贴图生成）
 mod/extension/            扩展的 Rust 工程（依赖 eu4-harmony/sdk）
   src/lib.rs              任务、开关与设置界面、范围预览、存档数据
   src/world.rs            用框架能力拼出决策核心的世界快照

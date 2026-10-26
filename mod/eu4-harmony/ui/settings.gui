@@ -1,49 +1,53 @@
 # Radius editor beside the army panel, right of the button area (x 464..550).
-# Hidden until the toggle is right-clicked. The background comes first so the
-# controls are drawn and hit-tested above it.
-guiButtonType = {
+# Hidden until the toggle is right-clicked. The background is a 348x160 icon,
+# like the vanilla mission settings popup: an icon has no hover state and
+# still keeps clicks from reaching the map. It comes first so the controls
+# are drawn and hit-tested above it. Positions: panel at (560, 20).
+iconType = {
 	name = "settings_background"
+	spriteType = "GFX_rc_settings_background"
 	position = { x = 560 y = 20 }
-	quadTextureSprite = "GFX_rc_settings_background"
+	Orientation = "UPPER_LEFT"
 }
+# On the red banner (texture rows 6..25).
 instantTextBoxType = {
 	name = "settings_title"
-	position = { x = 580 y = 35 }
+	position = { x = 560 y = 24 }
 	font = "vic_18"
-	maxWidth = 260
-	maxHeight = 24
+	maxWidth = 348
+	maxHeight = 20
 	text = ""
 	format = center
 }
 instantTextBoxType = {
 	name = "settings_radius"
-	position = { x = 620 y = 79 }
+	position = { x = 634 y = 82 }
 	font = "vic_18"
-	maxWidth = 180
+	maxWidth = 200
 	maxHeight = 24
 	text = ""
 	format = center
 }
 guiButtonType = {
 	name = "settings_minus"
-	position = { x = 580 y = 77 }
+	position = { x = 600 y = 80 }
 	quadTextureSprite = "GFX_arrow_left_big"
 }
 guiButtonType = {
 	name = "settings_plus"
-	position = { x = 815 y = 77 }
+	position = { x = 844 y = 80 }
 	quadTextureSprite = "GFX_arrow_right_big"
 }
 guiButtonType = {
 	name = "settings_apply"
-	position = { x = 580 y = 120 }
+	position = { x = 577 y = 130 }
 	quadTextureSprite = "button_type_1"
 	buttonFont = "vic_18"
 	buttonText = "RC_APPLY"
 }
 guiButtonType = {
 	name = "settings_cancel"
-	position = { x = 720 y = 120 }
+	position = { x = 742 y = 130 }
 	quadTextureSprite = "button_type_1"
 	buttonFont = "vic_18"
 	buttonText = "RC_CANCEL"
