@@ -39,14 +39,12 @@ tests/                    决策核心的 C++ 测试
 docs/requirements.txt     需求确认稿
 （原生版的逆向发现已移到框架仓库 docs/research/regional-combat/，框架的游戏能力据此实现）
 
-构建与测试
-cd mod\extension
-cargo test --release
-cargo build --release
-然后把 target\x86_64-pc-windows-msvc\release\regional_combat.dll 复制到 mod\eu4-harmony\win64\。
+构建与测试（eu4-harmony.exe 由框架仓库 cargo build --release 生成）
+cd mod
+eu4-harmony build                编译扩展（release；--debug 为调试版），放到 mod\eu4-harmony\win64\regional_combat.dll
+eu4-harmony link                 在用户目录 mod\ 下登记，之后在启动器里勾选
+eu4-harmony package              生成上传创意工坊用的干净目录 ..\regional-combat-package
+扩展测试：cd mod\extension 后 cargo test --release
 C++ 决策核心的独立测试：powershell -ExecutionPolicy Bypass -File .\build.ps1
-修改中文原文后重新生成本地化文件：
+修改中文原文后重新生成本地化文件（在 mod\extension 下）：
 cargo test --release --lib localization::tests::regenerate -- --ignored
-
-开发时注册 Mod（在用户目录 mod\ 下写描述文件，之后在启动器里勾选）：
-powershell -ExecutionPolicy Bypass -File D:\Workspace\eu4-harmony\tools\dev-link.ps1 mod -Name regional-combat

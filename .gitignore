@@ -8,3 +8,4 @@
 *.lib
 *.exp
 *.log
+/regional-combat-package/
