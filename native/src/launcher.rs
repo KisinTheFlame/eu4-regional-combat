@@ -786,7 +786,7 @@ fn report(config: &Config, event: &str, details: Value) -> Result<()> {
         .and_then(|mut f| f.write_all(&line))
         .map_err(|e| format!("Write launcher log: {e}"))
 }
-fn launch(verified: &Validated) -> Result<Value> {
+fn launch(verified: &Validated, game_args: &[OsString]) -> Result<Value> {
     let c = &verified.config;
     let _lock = launch_lock(&c.game_exe)?;
     reject_existing(&c.game_exe)?;
@@ -801,6 +801,7 @@ fn launch(verified: &Validated) -> Result<Value> {
     )?;
     let mut child = Command::new(&c.game_exe)
         .args(&c.game_args)
+        .args(game_args)
         .current_dir(c.game_exe.parent().ok_or("No game directory")?)
         .spawn()
         .map_err(|e| format!("Start game: {e}"))?;
@@ -899,9 +900,18 @@ fn launch(verified: &Validated) -> Result<Value> {
     // Dropping std::process::Child closes handles; it never kills the game.
     attempt
 }
-pub fn run_args(args: &[OsString]) -> Result<Value> {
+struct Arguments {
+    config: Option<PathBuf>,
+    check: bool,
+    game_args: Vec<OsString>,
+}
+fn parse_args(args: &[OsString]) -> Result<Arguments> {
+    if args.len() > 64 {
+        return Err("Too many launcher arguments".into());
+    }
     let mut config = None;
     let mut check = false;
+    let mut game_args = Vec::new();
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--check" {
@@ -916,11 +926,39 @@ pub fn run_args(args: &[OsString]) -> Result<Value> {
             i += 1;
             config = Some(PathBuf::from(&args[i]));
         } else {
-            return Err("Usage: regional-combat.exe [--check] [--config <absolute.json>]".into());
+            let text = args[i].to_str().ok_or("Non-Unicode game argument")?;
+            let (name, inline) = text
+                .split_once('=')
+                .map_or((text, None), |(n, v)| (n, Some(v)));
+            match name {
+                "--pdx-launcher-session-token" | "--paradox-account-userid" => {
+                    // Forward the launcher's transient identity fields only to
+                    // our child, never to a file, log, error, or DLL config.
+                    let value = if let Some(value) = inline { value } else {
+                        game_args.push(args[i].clone());
+                        i += 1;
+                        args.get(i).and_then(|v| v.to_str()).ok_or("Missing Paradox argument value")?
+                    };
+                    if value.len() > 8192 || value.chars().any(char::is_control) || value.starts_with('-') {
+                        return Err("Invalid Paradox argument value".into());
+                    }
+                    game_args.push(args[i].clone());
+                }
+                "-enabletelemetry" | "-gdpr-compliant" if inline.is_none() => game_args.push(args[i].clone()),
+                _ => return Err("Unsupported launcher argument; use --check, --config, or supported Paradox launch options".into()),
+            }
         }
         i += 1;
     }
-    let config_path = match config {
+    Ok(Arguments {
+        config,
+        check,
+        game_args,
+    })
+}
+pub fn run_args(args: &[OsString]) -> Result<Value> {
+    let args = parse_args(args)?;
+    let config_path = match args.config {
         Some(path) => path,
         None => std::env::current_exe()
             .map_err(|e| e.to_string())?
@@ -929,12 +967,12 @@ pub fn run_args(args: &[OsString]) -> Result<Value> {
             .join("regional-combat.json"),
     };
     let verified = validate(&config_path)?;
-    if check {
+    if args.check {
         return Ok(
             json!({"ok":true,"checked_only":true,"game_exe":verified.config.game_exe,"dll_path":verified.config.dll_path,"user_dir":verified.config.user_dir,"sha256":APPROVED_SHA256,"initializer_rva":verified.initializer_rva,"dll_image_size":verified.dll_image_size}),
         );
     }
-    launch(&verified)
+    launch(&verified, &args.game_args)
 }
 pub fn show_error(error: &str) {
     let message = wide(OsStr::new(error))
@@ -1062,6 +1100,56 @@ mod tests {
         assert!(run_args(&["--pid".into(), "123".into()]).is_err());
         assert!(run_args(&["--config".into()]).is_err());
         assert!(run_args(&["--check".into(), "--check".into()]).is_err());
+    }
+    #[test]
+    fn paradox_launch_arguments_forward_verbatim_without_becoming_configuration() {
+        let native: Vec<OsString> = [
+            "--pdx-launcher-session-token",
+            "test-session-value",
+            "--paradox-account-userid",
+            "",
+            "-enabletelemetry",
+            "-gdpr-compliant",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        let parsed = parse_args(&native).unwrap();
+        assert_eq!(parsed.game_args, native);
+        assert!(parsed.config.is_none());
+        assert!(!parsed.check);
+        let inline: Vec<OsString> = [
+            "--pdx-launcher-session-token=test-session-value",
+            "--paradox-account-userid=test-account",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        assert_eq!(parse_args(&inline).unwrap().game_args, inline);
+        let mut mixed = vec![
+            "--check".into(),
+            "--config".into(),
+            "C:/配置/game.json".into(),
+        ];
+        mixed.extend(native.clone());
+        let parsed = parse_args(&mixed).unwrap();
+        assert!(parsed.check);
+        assert_eq!(parsed.config, Some(PathBuf::from("C:/配置/game.json")));
+        assert_eq!(parsed.game_args, native);
+    }
+    #[test]
+    fn malformed_paradox_options_fail_without_echoing_sensitive_values() {
+        for invalid in [
+            vec!["--pdx-launcher-session-token"],
+            vec!["--pdx-launcher-session-token", "--check"],
+            vec!["--paradox-account-userid=secret\nvalue"],
+            vec!["-gdpr-compliant=secret-value"],
+            vec!["--unknown=secret-value"],
+        ] {
+            let args: Vec<OsString> = invalid.into_iter().map(Into::into).collect();
+            let error = parse_args(&args).err().expect("invalid argument accepted");
+            assert!(!error.contains("secret"));
+        }
     }
     fn product_ready() -> Value {
         json!({"schema_version":1,"ready":true,"pid":123,"runtime":"native-rust","game_sha256":APPROVED_SHA256,"python":false,"frida":false,"single_player_assertion":true})
