@@ -5,6 +5,7 @@ use crate::{memory::Memory, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const PROVINCE_STRIDE: usize = 0x2e10;
@@ -244,7 +245,6 @@ struct Province {
     land: bool,
     lake: bool,
     impassable: bool,
-    owned: bool,
     adjacent: usize,
     adjacent_end: usize,
     edges: Vec<Edge>,
@@ -263,6 +263,101 @@ struct GeographyMetrics {
     scan_read_bytes: usize,
     scan_us: u128,
     final_pointer_pair_reads: usize,
+    cache_hit: bool,
+    validated_provinces: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MapKey {
+    world: usize,
+    map: usize,
+    first: usize,
+    count: usize,
+}
+
+struct StaticMap {
+    nodes: Vec<Province>,
+    adjacency: Vec<Vec<u32>>,
+    adjacency_count: usize,
+}
+impl StaticMap {
+    fn new(nodes: Vec<Province>) -> Self {
+        let adjacency_count = nodes.iter().map(|n| n.edges.len()).sum();
+        let adjacency = nodes
+            .iter()
+            .map(|n| {
+                n.edges
+                    .iter()
+                    .filter_map(|e| {
+                        (n.admissible()
+                            && (0..=2).contains(&e.kind)
+                            && nodes[e.to as usize].admissible())
+                        .then_some(e.to)
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            nodes,
+            adjacency,
+            adjacency_count,
+        }
+    }
+    fn members(&self, center: u32, radius: u32) -> BTreeSet<u32> {
+        let mut seen = BTreeSet::from([center]);
+        let mut queue = VecDeque::from([(center, 0)]);
+        while let Some((id, depth)) = queue.pop_front() {
+            if depth >= radius {
+                continue;
+            }
+            for &next in &self.adjacency[id as usize] {
+                if seen.insert(next) {
+                    queue.push_back((next, depth + 1));
+                }
+            }
+        }
+        seen
+    }
+}
+
+/// Session-owned, immutable map data only. Ownership, access, blockades, fog,
+/// units, routes and decisions are never retained here. Runtime clears this on
+/// every load/session boundary, including reloads that reuse the same pointers.
+#[derive(Default)]
+pub struct GeographyCache {
+    entry: Option<(MapKey, Arc<StaticMap>)>,
+}
+impl GeographyCache {
+    pub fn clear(&mut self) {
+        self.entry = None;
+    }
+    fn get_or_build<F>(
+        &mut self,
+        key: MapKey,
+        build: F,
+    ) -> Result<(Arc<StaticMap>, GeographyMetrics)>
+    where
+        F: FnOnce() -> Result<(Vec<Province>, GeographyMetrics)>,
+    {
+        if let Some((old, data)) = &self.entry {
+            if *old == key {
+                return Ok((
+                    Arc::clone(data),
+                    GeographyMetrics {
+                        province_count: data.nodes.len(),
+                        adjacency_count: data.adjacency_count,
+                        cache_hit: true,
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        self.clear();
+        let (nodes, metrics) = build()?;
+        let data = Arc::new(StaticMap::new(nodes));
+        self.entry = Some((key, Arc::clone(&data)));
+        Ok((data, metrics))
+    }
 }
 fn batch_u32(bytes: &[u8], offset: usize) -> Result<u32> {
     let end = offset.checked_add(4).ok_or("Batch offset overflow")?;
@@ -312,13 +407,11 @@ fn decode_edges(bytes: &[u8], id: usize, total: usize, address: usize) -> Result
     }
     Ok(edges)
 }
-/// Operation-local copies of topology only. Deliberately do not copy an entire
-/// province object: that would read its hidden unit-list field at +350. Ownership
-/// remains separately read at +468; no fog, controller or unit data enters here.
+/// Static topology only. Never copy entire province objects: that would also
+/// read hidden units. Ownership is read separately on every decision snapshot.
 fn read_geography_records<F: FnMut(usize, usize) -> Result<Vec<u8>>>(
     first: usize,
     count: usize,
-    player: u64,
     mut read: F,
 ) -> Result<(Vec<Province>, GeographyMetrics)> {
     if count == 0 || count > MAX_PROVINCES {
@@ -383,18 +476,6 @@ fn read_geography_records<F: FnMut(usize, usize) -> Result<Vec<u8>>>(
             }
             decode_edges(&records, id, count, adjacent)?
         };
-        let owner_bytes = read(
-            address
-                .checked_add(0x468)
-                .ok_or("Ownership address overflow")?,
-            8,
-        )?;
-        metrics.scan_read_calls += 1;
-        metrics.scan_read_bytes += 8;
-        if owner_bytes.len() != 8 {
-            return Err("Truncated owner batch".into());
-        }
-        let owner = Tag::decode(batch_u64(&owner_bytes, 0)?);
         let flags = fields[0xd8];
         nodes.push(Province {
             id: id as u32,
@@ -403,7 +484,6 @@ fn read_geography_records<F: FnMut(usize, usize) -> Result<Vec<u8>>>(
             land: flags & 8 != 0,
             lake: flags & 0x10 != 0,
             impassable: fields[0xd9] & 8 != 0,
-            owned: owner.valid && owner.value == player,
             adjacent,
             adjacent_end,
             edges,
@@ -435,12 +515,32 @@ pub fn radius_members(center: u32, radius: u32, edges: &[(u32, u32)]) -> BTreeSe
 }
 fn geography(
     mem: &Memory,
+    cache: &mut GeographyCache,
     ctx: Context,
     army: usize,
     center: u32,
     radius: u32,
 ) -> Result<(
-    Vec<Province>,
+    Arc<StaticMap>,
+    Vec<(u32, u32)>,
+    BTreeSet<u32>,
+    GeographyMetrics,
+)> {
+    let result = geography_inner(mem, cache, ctx, army, center, radius);
+    if result.is_err() {
+        cache.clear();
+    }
+    result
+}
+fn geography_inner(
+    mem: &Memory,
+    cache: &mut GeographyCache,
+    ctx: Context,
+    army: usize,
+    center: u32,
+    radius: u32,
+) -> Result<(
+    Arc<StaticMap>,
     Vec<(u32, u32)>,
     BTreeSet<u32>,
     GeographyMetrics,
@@ -460,10 +560,16 @@ fn geography(
         return Err("Army geography ABI mismatch".into());
     }
     let (first, count) = province_array(mem, ctx)?;
-    let (nodes, mut metrics) =
-        read_geography_records(first, count, ctx.player, |address, size| {
-            mem.bytes(address, size)
-        })?;
+    let key = MapKey {
+        world: ctx.world,
+        map: mem.ptr(mem.at(0x233fed8))?,
+        first,
+        count,
+    };
+    let (data, mut metrics) = cache.get_or_build(key, || {
+        read_geography_records(first, count, |address, size| mem.bytes(address, size))
+    })?;
+    let nodes = &data.nodes;
     let origin_ptr = mem.ptr(army + 0xe8)?;
     let origin = mem.u32(origin_ptr + 0x20)?;
     if !nodes
@@ -473,18 +579,20 @@ fn geography(
     {
         return Err("Invalid land origin/center".into());
     }
-    let topology: Vec<_> = nodes
-        .iter()
-        .filter(|n| n.admissible())
-        .flat_map(|n| {
-            n.edges.iter().filter_map(|e| {
-                ((0..=2).contains(&e.kind) && nodes[e.to as usize].admissible())
-                    .then_some((n.id, e.to))
-            })
-        })
-        .collect();
-    let mut relevant = radius_members(center, radius, &topology);
+    let mut relevant = data.members(center, radius);
     relevant.insert(origin);
+    // Include outgoing neighbors (even currently impassable ones) so a changed
+    // frontier cannot silently open or close the cached regional graph.
+    let mut checked = relevant.clone();
+    for &id in &relevant {
+        checked.extend(nodes[id as usize].edges.iter().map(|e| e.to));
+    }
+    if metrics.cache_hit {
+        for &id in &checked {
+            validate_cached_node(&nodes[id as usize], count, |a, size| mem.bytes(a, size))?;
+            metrics.validated_provinces += 1;
+        }
+    }
     let mut military = 0u64;
     let out_tag = &mut military as *mut u64 as usize;
     if mem.call(mem.at(0x1a8d20), &[army, out_tag])? != out_tag {
@@ -536,7 +644,12 @@ fn geography(
     if mem.call(mem.at(0x1a8d20), &[army, final_out])? != final_out || final_tag != military {
         return Err("Military tag changed".into());
     }
-    for n in &nodes {
+    let final_nodes: Vec<_> = if metrics.cache_hit {
+        checked.iter().map(|&id| &nodes[id as usize]).collect()
+    } else {
+        nodes.iter().collect()
+    };
+    for n in final_nodes {
         let pointers = mem.bytes(n.geometry + 0x168, 16)?;
         metrics.final_pointer_pair_reads += 1;
         if batch_u64(&pointers, 0)? as usize != n.adjacent
@@ -545,12 +658,59 @@ fn geography(
             return Err("Adjacency storage changed".into());
         }
     }
-    if context(mem)? != ctx {
+    if context(mem)? != ctx
+        || province_array(mem, ctx)? != (first, count)
+        || mem.ptr(mem.at(0x233fed8))? != key.map
+    {
         return Err("Geography context changed".into());
     }
     let edges: Vec<_> = edges.into_iter().collect();
     let members = radius_members(center, radius, &edges);
-    Ok((nodes, edges, members, metrics))
+    Ok((data, edges, members, metrics))
+}
+
+fn validate_cached_node<F: FnMut(usize, usize) -> Result<Vec<u8>>>(
+    n: &Province,
+    count: usize,
+    mut read: F,
+) -> Result<()> {
+    let header = read(n.address + 0x20, 16)?;
+    if batch_u32(&header, 0)? != n.id || batch_u64(&header, 8)? as usize != n.geometry {
+        return Err("Cached province identity changed".into());
+    }
+    let fields = read(n.geometry + 0x150, 0xe0)?;
+    if fields.len() != 0xe0
+        || batch_u32(&fields, 0)? != n.id
+        || batch_u64(&fields, 0x18)? as usize != n.adjacent
+        || batch_u64(&fields, 0x20)? as usize != n.adjacent_end
+        || (fields[0xd8] & 8 != 0) != n.land
+        || (fields[0xd8] & 0x10 != 0) != n.lake
+        || (fields[0xd9] & 8 != 0) != n.impassable
+    {
+        return Err("Cached province geometry changed".into());
+    }
+    if n.adjacent_end != n.adjacent {
+        let bytes = read(n.adjacent, n.adjacent_end - n.adjacent)?;
+        if decode_edges(&bytes, n.id as usize, count, n.adjacent)? != n.edges {
+            return Err("Cached adjacency changed".into());
+        }
+    }
+    Ok(())
+}
+
+fn ownership<F: FnMut(usize) -> Result<u64>>(
+    nodes: &[Province],
+    player: u64,
+    mut read: F,
+) -> Result<BTreeSet<u32>> {
+    let mut owned = BTreeSet::new();
+    for n in nodes {
+        let owner = Tag::decode(read(n.address + 0x468)?);
+        if owner.valid && owner.value == player {
+            owned.insert(n.id);
+        }
+    }
+    Ok(owned)
 }
 #[derive(Clone, Debug, Serialize)]
 struct Enemy {
@@ -616,6 +776,7 @@ fn targets(
     army: usize,
     nodes: &[Province],
     members: &BTreeSet<u32>,
+    owned_provinces: &BTreeSet<u32>,
 ) -> Result<(BTreeSet<u32>, Vec<Enemy>)> {
     mem.check(0xd54a60, "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 80")?;
     let special = [
@@ -637,7 +798,7 @@ fn targets(
         let hidden = fog.1 & 0x20 != 0 && fog.0 & 2 != 0;
         let owner = tag(mem, p + 0x468)?;
         let owned = owner.valid && owner.value == ctx.player;
-        if owned != n.owned {
+        if owned != owned_provinces.contains(&id) {
             return Err("Province ownership changed".into());
         }
         if owned && hidden {
@@ -754,14 +915,20 @@ fn targets(
 
 /// Geographic preview is valid while paused and does not read enemy or FOW data.
 /// The caller must invoke this from its already verified game-thread UI callback.
-pub fn scope(mem: &Memory, army: usize, center: u32, radius: u32) -> Result<Value> {
+pub fn scope(
+    mem: &Memory,
+    cache: &mut GeographyCache,
+    army: usize,
+    center: u32,
+    radius: u32,
+) -> Result<Value> {
     if center == 0 || radius > 1_000_000 {
         return Err("Invalid preview scope".into());
     }
     let ctx = context(mem)?;
     let id = mem.u64(army + 0x20)?;
     resolve_army(mem, id, army)?;
-    let (_, edges, members, metrics) = geography(mem, ctx, army, center, radius)?;
+    let (_, edges, members, metrics) = geography(mem, cache, ctx, army, center, radius)?;
     resolve_army(mem, id, army)?;
     Ok(
         json!({"geography_complete":true,"armyId":id.to_string(),"world":ctx.world,"day":ctx.day,
@@ -773,6 +940,7 @@ pub fn scope(mem: &Memory, army: usize, center: u32, radius: u32) -> Result<Valu
 /// proof against the currently completed native FOW epoch, not a cached boolean.
 pub fn snapshot<F: Fn() -> Result<()>>(
     mem: &Memory,
+    cache: &mut GeographyCache,
     request: &SnapshotRequest,
     fresh: F,
 ) -> Result<Value> {
@@ -785,14 +953,24 @@ pub fn snapshot<F: Fn() -> Result<()>>(
     resolve_army(mem, request.army_id, request.army)?;
     let before = crate::orders::inspect(mem, request.army, request.army_id, request.fow.ui_thread)?;
     let t = Instant::now();
-    let (nodes, edges, members, geography_metrics) =
-        geography(mem, ctx, request.army, request.center, request.radius)?;
-    let geo_ms = t.elapsed().as_millis();
+    let (data, edges, members, geography_metrics) = geography(
+        mem,
+        cache,
+        ctx,
+        request.army,
+        request.center,
+        request.radius,
+    )?;
+    let geo_us = t.elapsed().as_micros();
+    let nodes = &data.nodes;
+    let t = Instant::now();
+    let owned = ownership(nodes, ctx.player, |a| mem.u64(a))?;
+    let ownership_us = t.elapsed().as_micros();
     fresh()?;
     validate_fow(mem, &request.fow)?;
     let t = Instant::now();
-    let (occupied, enemies) = targets(mem, ctx, request.army, &nodes, &members)?;
-    let target_ms = t.elapsed().as_millis();
+    let (occupied, enemies) = targets(mem, ctx, request.army, nodes, &members, &owned)?;
+    let target_us = t.elapsed().as_micros();
     let mut goals = BTreeSet::from([request.center, before.origin]);
     goals.extend(enemies.iter().map(|e| e.province));
     goals.extend(occupied.iter().copied());
@@ -818,7 +996,7 @@ pub fn snapshot<F: Fn() -> Result<()>>(
             steps.insert(goal.to_string(), hops);
         }
     }
-    let route_ms = t.elapsed().as_millis();
+    let route_us = t.elapsed().as_micros();
     fresh()?;
     validate_fow(mem, &request.fow)?;
     resolve_army(mem, request.army_id, request.army)?;
@@ -831,14 +1009,16 @@ pub fn snapshot<F: Fn() -> Result<()>>(
     if start.elapsed().as_secs_f64() > 5.0 {
         return Err("Snapshot deadline exceeded".into());
     }
-    let provinces:Vec<_>=nodes.iter().filter(|p|p.admissible()).map(|p|json!({"id":p.id,"owned_by_player":p.owned,"occupied_by_hostile":occupied.contains(&p.id)})).collect();
+    let provinces:Vec<_>=nodes.iter().filter(|p|p.admissible()).map(|p|json!({"id":p.id,"owned_by_player":owned.contains(&p.id),"occupied_by_hostile":occupied.contains(&p.id)})).collect();
     let snapshot = json!({"session_id":request.fow.session_id,"snapshot_id":request.snapshot_id.to_string(),"day":ctx.day,
         "complete":true,"paused":false,"army":{"key":{"id":request.army_id.to_string(),"generation":request.generation.to_string()},
         "province":before.origin,"destination":before.path.ids.last(),"in_battle":false,"retreating":false,"movement_locked":false,"can_accept_orders":true},
         "provinces":provinces,"range_edges":edges,"enemies":enemies,
         "routes":{"snapshot_id":request.snapshot_id.to_string(),"complete":true,"path_context":format!("native:{}:{}:{}:{}",ctx.world,ctx.day,request.army_id,request.snapshot_id),"steps":steps}});
+    let total_us = start.elapsed().as_micros();
     Ok(
-        json!({"snapshot_complete":true,"snapshot":snapshot,"range":members,"evidence":{"timing_ms":{"geography":geo_ms,"targets":target_ms,"routes":route_ms,"total":start.elapsed().as_millis()},
+        json!({"snapshot_complete":true,"snapshot":snapshot,"range":members,"evidence":{"timing_ms":{"geography":geo_us/1000,"ownership":ownership_us/1000,"targets":target_us/1000,"routes":route_us/1000,"total":total_us/1000},
+        "timing_us":{"geography":geo_us,"ownership":ownership_us,"targets":target_us,"routes":route_us,"total":total_us},
         "fow":request.fow,"geography_metrics":geography_metrics,"generation":"Full native ID scoped to session; intra-session ID reuse unverified","route_admissibility":"Selected native route must contain only admissible land; alternatives not searched","scope_provinces":members.len()}}),
     )
 }
@@ -881,9 +1061,9 @@ mod tests {
     }
     #[test]
     fn topology_batches_keep_layout_and_never_read_hidden_province_fields() {
-        let (first, player, records) = topology_fixture();
+        let (first, _player, records) = topology_fixture();
         let mut calls = Vec::new();
-        let (nodes, metrics) = read_geography_records(first, 3, player, |address, size| {
+        let (nodes, metrics) = read_geography_records(first, 3, |address, size| {
             calls.push((address, size));
             let bytes = records.get(&address).ok_or("Unexpected read address")?;
             if bytes.len() != size {
@@ -892,12 +1072,12 @@ mod tests {
             Ok(bytes.clone())
         })
         .unwrap();
-        assert_eq!(metrics.scan_read_calls, 10); // Three records per province, one adjacency array.
+        assert_eq!(metrics.scan_read_calls, 7); // Two records per province, one adjacency array.
         assert_eq!(metrics.adjacency_count, 1);
-        assert_eq!(metrics.scan_read_bytes, 3 * (16 + 0xe0 + 8) + 0x24);
+        assert_eq!(metrics.scan_read_bytes, 3 * (16 + 0xe0) + 0x24);
         assert_eq!(calls.len(), metrics.scan_read_calls);
         assert!(nodes[0].lake && !nodes[0].land);
-        assert!(nodes[1].admissible() && nodes[1].owned);
+        assert!(nodes[1].admissible());
         assert!(nodes[2].land && nodes[2].impassable && !nodes[2].admissible());
         assert_eq!(
             nodes[1].edges,
@@ -909,7 +1089,7 @@ mod tests {
             }]
         );
         for id in 0..3usize {
-            for offset in [0x350, 0x470, 0x958] {
+            for offset in [0x350, 0x468, 0x470, 0x958] {
                 let forbidden = first + id * PROVINCE_STRIDE + offset;
                 assert!(calls
                     .iter()
@@ -919,7 +1099,7 @@ mod tests {
     }
     #[test]
     fn topology_batches_reject_corruption_and_truncated_reads() {
-        let (first, player, records) = topology_fixture();
+        let (first, _player, records) = topology_fixture();
         for (address, offset, replacement) in [
             (first + 0x20, 0, 9u32.to_le_bytes().to_vec()),
             (0x40150, 0, 9u32.to_le_bytes().to_vec()),
@@ -932,14 +1112,14 @@ mod tests {
             let mut damaged = records.clone();
             let bytes = damaged.get_mut(&address).unwrap();
             bytes[offset..offset + replacement.len()].copy_from_slice(&replacement);
-            assert!(read_geography_records(first, 3, player, |a, _| Ok(damaged
+            assert!(read_geography_records(first, 3, |a, _| Ok(damaged
                 .get(&a)
                 .ok_or("Unexpected read")?
                 .clone()))
             .is_err());
         }
-        for truncated in [first + 0x20, 0x40150, 0x51000, first + 0x468] {
-            assert!(read_geography_records(first, 3, player, |a, _| {
+        for truncated in [first + 0x20, 0x40150, 0x51000] {
+            assert!(read_geography_records(first, 3, |a, _| {
                 let mut bytes = records.get(&a).ok_or("Unexpected read")?.clone();
                 if a == truncated {
                     bytes.pop();
@@ -952,9 +1132,9 @@ mod tests {
         assert!(decode_edges(&[0; 1], 0, 3, 0).is_err());
     }
     #[test]
-    fn topology_is_reread_on_every_operation() {
-        let (first, player, mut records) = topology_fixture();
-        let (before, _) = read_geography_records(first, 3, player, |a, _| {
+    fn uncached_topology_reader_observes_in_place_changes() {
+        let (first, _player, mut records) = topology_fixture();
+        let (before, _) = read_geography_records(first, 3, |a, _| {
             Ok(records.get(&a).ok_or("Unexpected read")?.clone())
         })
         .unwrap();
@@ -964,15 +1144,160 @@ mod tests {
             .fill(0);
         records.get_mut(&0x41150).unwrap()[0xd9] = 8;
         records.get_mut(&0x51000).unwrap()[0x1c..0x20].copy_from_slice(&2i32.to_le_bytes());
-        let (after, _) = read_geography_records(first, 3, player, |a, _| {
+        let (after, _) = read_geography_records(first, 3, |a, _| {
             Ok(records.get(&a).ok_or("Unexpected read")?.clone())
         })
         .unwrap();
-        assert!(before[1].owned && before[1].admissible());
-        assert!(!after[1].owned && !after[1].admissible());
+        assert!(before[1].admissible());
+        assert!(!after[1].admissible());
         assert_eq!(after[1].edges[0].kind, 2);
         assert_eq!(after[1].edges[0].address, before[1].edges[0].address);
     }
+    #[test]
+    fn cache_reuses_topology_but_never_ownership_and_resets_on_lifecycle_changes() {
+        let (first, player, mut records) = topology_fixture();
+        let key = MapKey {
+            world: 10,
+            map: 20,
+            first,
+            count: 3,
+        };
+        let mut cache = GeographyCache::default();
+        let (map, cold) = cache
+            .get_or_build(key, || {
+                read_geography_records(first, 3, |a, _| Ok(records[&a].clone()))
+            })
+            .unwrap();
+        assert!(!cold.cache_hit);
+        let (warm, metrics) = cache
+            .get_or_build(key, || panic!("warm cache scanned map"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&map, &warm));
+        assert!(metrics.cache_hit);
+        assert_eq!(metrics.scan_read_calls, 0);
+        assert!(
+            ownership(&map.nodes, player, |a| batch_u64(&records[&a], 0))
+                .unwrap()
+                .contains(&1)
+        );
+        records
+            .get_mut(&(first + PROVINCE_STRIDE + 0x468))
+            .unwrap()
+            .fill(0);
+        assert!(
+            !ownership(&warm.nodes, player, |a| batch_u64(&records[&a], 0))
+                .unwrap()
+                .contains(&1)
+        );
+        for different in [
+            MapKey { world: 11, ..key },
+            MapKey { map: 21, ..key },
+            MapKey {
+                first: first + 1,
+                ..key
+            },
+            MapKey { count: 4, ..key },
+        ] {
+            let mut isolated = GeographyCache {
+                entry: Some((key, Arc::clone(&map))),
+            };
+            assert!(isolated
+                .get_or_build(different, || Err("fresh build required".into()))
+                .is_err());
+            assert!(isolated.entry.is_none());
+        }
+        cache.clear(); // Load/session reset even when the engine reuses every pointer.
+        let (after, metrics) = cache
+            .get_or_build(key, || {
+                read_geography_records(first, 3, |a, _| Ok(records[&a].clone()))
+            })
+            .unwrap();
+        assert!(!metrics.cache_hit);
+        assert!(!Arc::ptr_eq(&map, &after));
+    }
+
+    #[test]
+    fn cached_node_validation_detects_pointer_flags_and_in_place_edge_changes() {
+        let (first, _, records) = topology_fixture();
+        let (nodes, _) = read_geography_records(first, 3, |a, _| Ok(records[&a].clone())).unwrap();
+        validate_cached_node(&nodes[1], 3, |a, _| Ok(records[&a].clone())).unwrap();
+        for (a, offset, replacement) in [
+            (
+                first + PROVINCE_STRIDE + 0x20,
+                8,
+                0x99000u64.to_le_bytes().to_vec(),
+            ),
+            (0x41150, 0xd9, vec![8]),
+            (0x41150, 0x18, 0x99000u64.to_le_bytes().to_vec()),
+            (0x51000, 0x1c, 2u32.to_le_bytes().to_vec()),
+            (0x51000, 8, 2u32.to_le_bytes().to_vec()),
+        ] {
+            let mut changed = records.clone();
+            changed.get_mut(&a).unwrap()[offset..offset + replacement.len()]
+                .copy_from_slice(&replacement);
+            assert!(validate_cached_node(&nodes[1], 3, |a, _| Ok(changed[&a].clone())).is_err());
+        }
+    }
+
+    #[test]
+    fn cached_graph_matches_uncached_range_for_all_small_directed_graphs() {
+        // Differential test: every directed graph on three land provinces,
+        // each center/radius, with an impassable province and strait kinds.
+        for mask in 0..64 {
+            for impassable in [false, true] {
+                let mut nodes: Vec<_> = (0..4)
+                    .map(|id| Province {
+                        id,
+                        address: 0,
+                        geometry: 0,
+                        land: true,
+                        lake: false,
+                        impassable: id == 2 && impassable,
+                        adjacent: 0,
+                        adjacent_end: 0,
+                        edges: vec![],
+                    })
+                    .collect();
+                let mut bit = 0;
+                for a in 1..4 {
+                    for b in 1..4 {
+                        if a == b {
+                            continue;
+                        }
+                        if mask & (1 << bit) != 0 {
+                            nodes[a].edges.push(Edge {
+                                to: b as u32,
+                                through: 0,
+                                kind: bit % 3,
+                                address: 0,
+                            });
+                        }
+                        bit += 1;
+                    }
+                }
+                let expected_edges: Vec<_> = nodes
+                    .iter()
+                    .filter(|n| n.admissible())
+                    .flat_map(|n| {
+                        n.edges
+                            .iter()
+                            .filter(|e| nodes[e.to as usize].admissible())
+                            .map(|e| (n.id, e.to))
+                    })
+                    .collect();
+                let map = StaticMap::new(nodes);
+                for center in 1..4 {
+                    for radius in 0..5 {
+                        assert_eq!(
+                            map.members(center, radius),
+                            radius_members(center, radius, &expected_edges)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     struct Fixture {
         mem: Memory,
         blocks: Vec<Vec<u8>>,
@@ -1103,30 +1428,25 @@ mod tests {
         f.mem.write(hidden + 0x958, &[2, 0x20]).unwrap();
         f.put64(own + 0x468, f.tag);
         f.put64(own + 0x470, f.tag);
-        let make = |id, address, owned| Province {
+        let make = |id, address| Province {
             id,
             address,
             geometry: 0,
             land: true,
             lake: false,
             impassable: false,
-            owned,
             adjacent: 0,
             adjacent_end: 0,
             edges: vec![],
         };
-        let nodes = vec![
-            make(0, 0, false),
-            make(1, hidden, false),
-            make(2, own, true),
-            make(3, outside, true),
-        ];
+        let nodes = vec![make(0, 0), make(1, hidden), make(2, own), make(3, outside)];
         let (occupation, enemies) = targets(
             &f.mem,
             context(&f.mem).unwrap(),
             f.army,
             &nodes,
             &BTreeSet::from([1, 2]),
+            &BTreeSet::from([2, 3]),
         )
         .unwrap();
         assert!(occupation.is_empty());

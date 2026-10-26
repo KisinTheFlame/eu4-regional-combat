@@ -304,6 +304,7 @@ struct Task {
 }
 struct Runtime {
     m: Memory,
+    geography: world::GeographyCache,
     ui: Ui,
     orders: Orders,
     tasks: BTreeMap<u64, Task>,
@@ -337,6 +338,7 @@ impl Runtime {
             (b.id(), std::mem::take(&mut b.changes))
         };
         if self.session != session {
+            self.geography.clear();
             self.tasks.clear();
             self.orders.clear();
             self.ui.reset_on_ui()?;
@@ -511,9 +513,11 @@ impl Runtime {
     }
     fn preview(&mut self) -> Result<()> {
         if let Some((revision, intent)) = self.pending_preview.clone() {
+            let scope_started = Instant::now();
             world::resolve_army(&self.m, intent.army_id, intent.army)?;
             let scope = world::scope(
                 &self.m,
+                &mut self.geography,
                 intent.army,
                 intent.center_province_id as u32,
                 intent.radius,
@@ -528,6 +532,8 @@ impl Runtime {
                         .ok_or("Invalid geographic ID".to_string())
                 })
                 .collect::<Result<Vec<_>>>()?;
+            let scope_us = scope_started.elapsed().as_micros();
+            let render_started = Instant::now();
             self.ui.apply_scope(
                 revision,
                 intent.army_id,
@@ -535,6 +541,9 @@ impl Runtime {
                 intent.radius,
                 ids,
             )?;
+            crate::emit(
+                json!({"event":"preview-timing","scope_us":scope_us,"render_us":render_started.elapsed().as_micros(),"geography_metrics":scope["geography_metrics"]}),
+            );
             self.pending_preview = None;
         }
         Ok(())
@@ -607,6 +616,7 @@ impl Runtime {
         let rev = boundary().revision;
         world::snapshot(
             &self.m,
+            &mut self.geography,
             &SnapshotRequest {
                 army: c.army,
                 army_id: c.id,
@@ -630,6 +640,7 @@ impl Runtime {
         let started = Instant::now();
         let result = self.read(c, p, c.current_target)?;
         let w = &result["snapshot"];
+        let core_started = Instant::now();
         if c.core.is_none() {
             let mut core = Core::new(c.id, c.generation)?;
             core.bind(w, c.center, c.radius as i32, c.enabled || c.stop)?;
@@ -655,13 +666,17 @@ impl Runtime {
             self.orders.revoke(c.id);
         }
         c.due = Some(p.day);
+        let core_us = core_started.elapsed().as_micros();
         crate::emit(
-            json!({"event":"decision","armyId":c.id.to_string(),"day":p.day,"status":decision.status,"timing_ms":result["evidence"]["timing_ms"],"geography_metrics":result["evidence"]["geography_metrics"]}),
+            json!({"event":"decision","armyId":c.id.to_string(),"day":p.day,"status":decision.status,"timing_ms":result["evidence"]["timing_ms"],"timing_us":result["evidence"]["timing_us"],"core_us":core_us,"geography_metrics":result["evidence"]["geography_metrics"]}),
         );
         if let Some(command) = decision.command.take() {
             let outcome = (|| -> Result<orders::OrderResult> {
                 let rev = boundary().revision;
                 let fresh_result = self.read(c, p, command.destination)?;
+                crate::emit(
+                    json!({"event":"command-recheck","armyId":c.id.to_string(),"timing_us":fresh_result["evidence"]["timing_us"],"geography_metrics":fresh_result["evidence"]["geography_metrics"]}),
+                );
                 if command.kind == 1
                     && !target_valid(
                         &result,
@@ -977,6 +992,7 @@ pub fn install(m: Memory, labels: UiLabels) -> Result<()> {
     }
     *RUNTIME.lock().map_err(|_| "Runtime lock poisoned")? = Some(Runtime {
         m,
+        geography: world::GeographyCache::default(),
         ui,
         orders,
         tasks: BTreeMap::new(),
