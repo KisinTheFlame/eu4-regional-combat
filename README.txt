@@ -36,7 +36,8 @@ mod/extension/            扩展的 Rust 工程（依赖 eu4-harmony/sdk）
   resources/source.zh.json 可编辑的中文原文
 src/                      C++ 决策核心（combat_core）及其 C ABI（core_bridge）
 tests/                    决策核心的 C++ 测试
-docs/                     逆向发现与需求。EU4 Harmony 框架的游戏能力即据此移植，地址为 1.37.5 布局下的 RVA
+docs/requirements.txt     需求确认稿
+（原生版的逆向发现已移到框架仓库 docs/research/regional-combat/，框架的游戏能力据此实现）
 
 构建与测试
 cd mod\extension
