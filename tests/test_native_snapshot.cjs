@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../tools/native_snapshot.js'), 'utf8');
 function fixture(mode = 'normal', count = 5) {
-  const memory = new Map(), state = { tid: 7, pauseCalls: 0, routeCalls: 0, revision: 1, goals: [] };
+  const memory = new Map(), state = { tid: 7, pauseCalls: 0, routeCalls: 0, revision: 1, goals: [], regionQueries: 0, readable: true };
   const val = x => x instanceof U64 ? x.n : BigInt(x);
   class U64 { constructor(x) { this.n = val(x); } toString(radix = 10) { return this.n.toString(radix); } compare(x) { return this.n < val(x) ? -1 : this.n > val(x) ? 1 : 0; } }
   class Pointer extends U64 {
@@ -33,16 +33,22 @@ function fixture(mode = 'normal', count = 5) {
   const provinces = Array.from({ length: count }, (_, i) => ({ id: i + 1, owned_by_player: i % 2 === 0, occupied_by_hostile: i === 2 || mode === 'overflow' }));
   const edges = Array.from({ length: count - 1 }, (_, i) => [i + 1, i + 2]);
   const enemy = { key: { id: '0x123400000036', generation: 0 }, province: 2, visible: true, legally_attackable: true };
-  const geography = { read() {
-    const r = { ...header(), geography_complete: true, provinces: provinces.map(p => ({ ...p, occupied_by_hostile: false })), range_edges: edges };
+  const geography = { read(request) {
+    state.geographyRequest = { center: request.center, radius: request.radius };
+    const r = { ...header(), geography_complete: true, provinces: provinces.map(p => ({ ...p, occupied_by_hostile: false })), range_edges: mode === 'outsideRouteDetour' ? [[1,2]] : edges };
     if (mode === 'geoDayMismatch') r.day++;
     if (mode === 'duplicateGeo') r.provinces[r.provinces.length - 1] = { ...r.provinces[0] };
     return r;
   } };
-  const targets = { read() {
+  const targets = { read(request) {
+    const scope = new Set(request.scope.ids); state.targetScope = [...scope];
     const r = { ...header(), targets_complete: mode !== 'targetIncomplete', sessionId: 'load-1', attacker_eligible: true,
-      provinces: provinces.map(p => ({ ...p })), enemies: mode === 'noEnemies' ? [] : [{ ...enemy, key: { ...enemy.key } }] };
+      scope_ids: [...scope], provinces: provinces.map(p => ({ ...p, occupied_by_hostile: scope.has(p.id) && p.occupied_by_hostile })),
+      enemies: mode === 'noEnemies' || !scope.has(enemy.province) ? [] : [{ ...enemy, key: { ...enemy.key } }] };
     if (mode === 'ownershipMismatch') r.provinces[0].owned_by_player = false;
+    if (mode === 'scopeMismatch') r.scope_ids.pop();
+    if (mode === 'outsideOccupation') r.provinces[4].occupied_by_hostile = true;
+    if (mode === 'outsideEnemy') r.enemies.push({ ...enemy, province: 5 });
     if (mode === 'fowChanged') state.revision++;
     return r;
   } };
@@ -55,6 +61,7 @@ function fixture(mode = 'normal', count = 5) {
       query_diagnostic: { ...rejection, cleanup_confirmed: false }, rejections: Array(20).fill(rejection) };
     const steps = { '1': 0 }, unreachable = [];
     for (const id of input.goals) if (id !== 1) { if (['fortBlocked', 'seaRejected'].includes(mode) && id === 3) unreachable.push(id); else steps[id] = id - 1; }
+    if(mode==='outsideRouteDetour'&&steps[2]!==undefined)steps[2]=4;
     if (mode === 'routeMissing') delete steps[2];
     if (mode === 'contextChanged') set(army.add(0x202), 1, 1);
     if (mode === 'routePauseChanged') set(pause.add(0x48), 1, 1);
@@ -62,7 +69,10 @@ function fixture(mode = 'normal', count = 5) {
       queried_goals: [...input.goals], unreachable, rejections: mode === 'seaRejected' ? [rejection] : [], rejection_count: mode === 'seaRejected' ? 1 : 0 };
   } };
   const Process = { arch: 'x64', getCurrentThreadId: () => state.tid,
-    findRangeByAddress: p => p.isNull() ? null : { base: ptr(0x100000000n), size: 0x1000000000, protection: 'rw-' } };
+    findRangeByAddress: p => {
+      state.regionQueries++;
+      return p.isNull() ? null : { base: ptr(0x100000000n), size: 0x1000000000, protection: state.readable ? 'rw-' : '---' };
+    } };
   function NativeFunction(p) {
     assert(p.equals(base.add(0x7e01b0)));
     return argument => { assert(argument.equals(pause)); state.pauseCalls++; return pause.add(0x48).readU8() || !pause.readPointer().equals(pause.add(8).readPointer()) ? 1 : 0; };
@@ -94,7 +104,7 @@ test('current target and fixed return center are covered outside small radius', 
   const f = fixture(); f.input.center = 5; f.input.radius = 0; f.input.currentTarget = { province: 4 };
   const r = f.reader.read(f.input); assert.equal(r.snapshot_complete, true); assert.deepEqual(f.state.goals, [5, 1, 4]);
 });
-for (const mode of ['geoDayMismatch', 'duplicateGeo', 'targetIncomplete', 'ownershipMismatch', 'fowChanged', 'routeMissing', 'contextChanged', 'routePauseChanged'])
+for (const mode of ['geoDayMismatch', 'duplicateGeo', 'targetIncomplete', 'ownershipMismatch', 'fowChanged', 'routeMissing', 'contextChanged', 'routePauseChanged', 'scopeMismatch', 'outsideOccupation', 'outsideEnemy'])
   test(mode + ' emits no partial snapshot', () => {
     const f = fixture(mode), r = f.reader.read(f.input); assert.equal(r.snapshot_complete, false); assert.equal(r.snapshot, null);
   });
@@ -141,5 +151,43 @@ test('non-land native selected route is excluded with diagnostics, geographic ra
   assert.equal(r.evidence.route_rejections[0].goal, 3); assert.equal(r.evidence.route_rejections[0].flags228, 0x80);
   assert.equal(r.evidence.route_rejection_count, 1); assert.equal(r.evidence.route_rejections[0].raw_path, undefined);
   assert.match(r.evidence.route_admissibility, /alternative land route may exist/);
+});
+test('readable regions are reused only within one synchronous snapshot', () => {
+  const f=fixture(), first=f.reader.read(f.input);
+  assert.equal(first.snapshot_complete,true);
+  assert.equal(first.evidence.memory_queries.region_queries,1);
+  assert(first.evidence.memory_queries.readable_calls>10);
+  const before=f.state.regionQueries;
+  assert.equal(f.reader.read(f.input).snapshot_complete,true);
+  assert.equal(f.state.regionQueries,before+1,'a new snapshot must query memory protections again');
+});
+test('changed protection after successful snapshot cannot reuse old readable cache', () => {
+  const f=fixture(); assert.equal(f.reader.read(f.input).snapshot_complete,true);
+  f.state.readable=false; const blocked=f.reader.read(f.input);
+  assert.equal(blocked.snapshot_complete,false);assert.match(blocked.reason,/Unreadable snapshot/);
+  f.state.readable=true;assert.equal(f.reader.read(f.input).snapshot_complete,true,'failure cleanup retires cached regions too');
+});
+test('phase timing fields exist on both successful and failed operations', () => {
+  const f=fixture(), result=f.reader.read(f.input), timing=result.evidence.timing_ms;
+  for(const phase of ['entry','geography','targets','composition','routes','final','total'])
+    assert(Number.isFinite(timing[phase])&&timing[phase]>=0,phase);
+  const failed=fixture('targetIncomplete');const error=failed.reader.read(failed.input);
+  assert.equal(error.snapshot_complete,false);assert(Number.isFinite(error.evidence.timing_ms.total));
+  assert(Number.isFinite(error.evidence.memory_queries.region_queries));
+});
+test('scoped geographic membership does not truncate independent actual movement detours', () => {
+  const f=fixture('outsideRouteDetour');f.input.radius=1;
+  const r=f.reader.read(f.input);assert.equal(r.snapshot_complete,true);
+  assert.deepEqual(f.state.geographyRequest,{center:1,radius:1});
+  assert.deepEqual(Array.from(r.range),[1,2]);assert.equal(r.snapshot.provinces.length,5);
+  assert.equal(r.snapshot.routes.steps[2],4,'native route can take four steps via provinces outside geographic radius1');
+  assert.equal(r.snapshot.routes.complete,true);
+});
+test('target scan uses exact geographic membership and drops a previous enemy that moved outside', () => {
+  const f=fixture();f.input.center=5;f.input.radius=0;f.input.currentTarget={province:2};
+  const r=f.reader.read(f.input);assert.equal(r.snapshot_complete,true);
+  assert.deepEqual(f.state.targetScope,[5]);assert.equal(r.snapshot.enemies.length,0);
+  assert.equal(r.snapshot.provinces.find(p=>p.id===3).occupied_by_hostile,false);
+  assert(f.state.goals.includes(2),'old target route remains independently covered for cancellation decisions');
 });
 console.log(`${checks} composite snapshot tests passed`);

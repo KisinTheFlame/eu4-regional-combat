@@ -4,18 +4,19 @@
  * No hooks, RPC, pin, game writes, or order submissions. Unknown move eligibility
  * deliberately remains false even for an otherwise complete data snapshot.
  */
-function createNativeSnapshot(module) {
+function createNativeSnapshot(module, config) {
   'use strict';
+  const queryReadableRange = typeof createNativeMemoryQuery === 'function' ? createNativeMemoryQuery() : address => Process.findRangeByAddress(address);
   const at = r => module.base.add(r), MAX_PROVINCES = 50000, MAX_PATH = 50000, MAX_MS = 15000;
   if (Process.arch !== 'x64') throw Error('Snapshot requires x64');
   const geography = createGeographyReader(module.base), targets = createTargetReader(module.base);
-  const routes = createNativeRoutesModule(module);
+  const routes = createNativeRoutesModule(module, config);
   const prefix = '40 53 48 83 ec 20 80 79 48 00 48 8b d9 74 0e'.split(' ').map(x => parseInt(x, 16));
   const actual = new Uint8Array(at(0x7e01b0).readByteArray(prefix.length));
   if (prefix.some((x, i) => x !== actual[i])) throw Error('Pause predicate prefix mismatch');
   const isPaused = new NativeFunction(at(0x7e01b0), 'uint8', ['pointer'],
     { abi: 'win64', scheduling: 'exclusive', exceptions: 'steal' });
-  let busy = false;
+  let busy = false, readableRegions = [], recentRegion = null, memoryMetrics = null;
   const fail = s => { throw Error(s); };
   function boundedRouteDiagnostic(value) {
     if (!value || typeof value !== 'object') return null;
@@ -35,13 +36,30 @@ function createNativeSnapshot(module) {
     const result = uint64(value).toString(); if (!allowZero && result === '0') fail('Zero identity'); return result;
   }
   function readable(p, bytes) {
+    if (memoryMetrics) memoryMetrics.readable_calls++;
     if (p.isNull()) fail('Null snapshot pointer');
     const end = p.add(bytes); let next = p;
     if (end.compare(p) < 0) fail('Snapshot span overflow');
     while (next.compare(end) < 0) {
-      const region = Process.findRangeByAddress(next);
-      if (!region || !region.protection.includes('r')) fail('Unreadable snapshot memory');
-      const limit = region.base.add(region.size); if (limit.compare(next) <= 0) fail('Invalid snapshot region');
+      let region = recentRegion;
+      if (!region || next.compare(region.base) < 0 || next.compare(region.end) >= 0) {
+        let low = 0, high = readableRegions.length;
+        while (low < high) {
+          const middle = (low + high) >>> 1;
+          if (readableRegions[middle].base.compare(next) <= 0) low = middle + 1;
+          else high = middle;
+        }
+        region = low ? readableRegions[low - 1] : null;
+        if (!region || next.compare(region.end) >= 0) {
+          if (memoryMetrics) memoryMetrics.region_queries++;
+          const queried = queryReadableRange(next);
+          if (!queried || !queried.protection.includes('r')) fail('Unreadable snapshot memory');
+          region = { base: queried.base, end: queried.base.add(queried.size) };
+          readableRegions.splice(low, 0, region);
+        }
+        recentRegion = region;
+      }
+      const limit = region.end; if (limit.compare(next) <= 0) fail('Invalid snapshot region');
       next = limit.compare(end) < 0 ? limit : end;
     }
   }
@@ -91,9 +109,14 @@ function createNativeSnapshot(module) {
   }
   function read(input) {
     let routeDiagnostic = null;
-    const failed = (reason, phase) => ({ snapshot_complete: false, snapshot: null, orders_permitted: false, reason, phase, route_diagnostic: routeDiagnostic });
+    const started = Date.now(), timing = {}, metrics = { readable_calls: 0, region_queries: 0 };
+    let phase = 'entry', phaseStarted = started;
+    const timingProof = () => ({ ...timing, [phase]: (timing[phase] || 0) + Date.now() - phaseStarted, total: Date.now() - started });
+    const nextPhase = name => { const now = Date.now(); timing[phase] = (timing[phase] || 0) + now - phaseStarted; phase = name; phaseStarted = now; };
+    const failed = (reason, failurePhase) => ({ snapshot_complete: false, snapshot: null, orders_permitted: false, reason,
+      phase: failurePhase, route_diagnostic: routeDiagnostic, evidence: { timing_ms: timingProof(), memory_queries: { ...metrics } } });
     if (busy) return failed('Reentrant snapshot', 'entry');
-    busy = true; let phase = 'entry'; const started = Date.now();
+    busy = true; readableRegions = []; recentRegion = null; memoryMetrics = metrics;
     try {
       if (!input || !Number.isSafeInteger(input.uiThreadId) || input.uiThreadId <= 0 || input.uiThreadId !== Process.getCurrentThreadId()) fail('Unverified UI thread');
       if (typeof input.sessionId !== 'string' || !input.sessionId || input.sessionId.length > 256 || typeof input.getFowState !== 'function') fail('Missing session/FOW binding');
@@ -112,20 +135,13 @@ function createNativeSnapshot(module) {
         if (!result || result.world !== initial.world || result.day !== initial.day || id64(result.armyId) !== armyId || result.origin !== initial.province ||
           (result.player !== undefined && id64(result.player) !== initial.player)) fail('Reader snapshot mismatch');
       };
-      stable(); phase = 'geography'; const geo = geography.read({ army, uiThreadId: input.uiThreadId });
+      stable(); nextPhase('geography'); const geo = geography.read({ army, uiThreadId: input.uiThreadId, center: input.center, radius: input.radius });
       if (geo.geography_complete !== true) fail('Geography incomplete'); match(geo); stable();
-      phase = 'targets'; const target = targets.read({ army, uiThreadId: input.uiThreadId, sessionId, fow: input.fow, getFowState: input.getFowState });
-      if (target.targets_complete !== true || target.sessionId !== sessionId) fail('Targets incomplete'); match(target); stable();
-      const provinces = new Map();
-      if (!Array.isArray(geo.provinces) || !Array.isArray(target.provinces) || geo.provinces.length > MAX_PROVINCES || geo.provinces.length !== target.provinces.length) fail('Province coverage mismatch');
-      for (const p of target.provinces) {
-        if (!Number.isSafeInteger(p.id) || p.id <= 0 || provinces.has(p.id) || typeof p.owned_by_player !== 'boolean' || typeof p.occupied_by_hostile !== 'boolean') fail('Invalid target province');
-        provinces.set(p.id, { id: p.id, owned_by_player: p.owned_by_player, occupied_by_hostile: p.occupied_by_hostile });
-      }
-      const geoIds = new Set();
+      nextPhase('composition'); const provinces = new Map();
+      if (!Array.isArray(geo.provinces) || geo.provinces.length > MAX_PROVINCES) fail('Province coverage mismatch');
       for (const p of geo.provinces) {
-        if (geoIds.has(p.id) || !provinces.has(p.id) || provinces.get(p.id).owned_by_player !== p.owned_by_player) fail('Province coverage/ownership changed between readers');
-        geoIds.add(p.id);
+        if (!Number.isSafeInteger(p.id) || p.id <= 0 || provinces.has(p.id) || typeof p.owned_by_player !== 'boolean') fail('Invalid geography province');
+        provinces.set(p.id, { id: p.id, owned_by_player: p.owned_by_player, occupied_by_hostile: false });
       }
       if (!provinces.has(input.center) || !provinces.has(initial.province) || (initial.destination !== null && !provinces.has(initial.destination))) fail('Army/region outside province coverage');
       const adjacency = new Map(), edges = [];
@@ -139,10 +155,26 @@ function createNativeSnapshot(module) {
         const p = queue[i], depth = distances.get(p); if (depth >= input.radius) continue;
         for (const n of adjacency.get(p) || []) if (!distances.has(n)) { distances.set(n, depth + 1); queue.push(n); }
       }
+      nextPhase('targets');
+      const target = targets.read({ army, uiThreadId: input.uiThreadId, sessionId, fow: input.fow, getFowState: input.getFowState,
+        scope: { ids: [...distances.keys()], provinces: geo.provinces, world: initial.world, day: initial.day,
+          player: initial.player, armyId, origin: initial.province } });
+      if (target.targets_complete !== true || target.sessionId !== sessionId) fail('Targets incomplete'); match(target); stable();
+      if (!Array.isArray(target.scope_ids) || target.scope_ids.length !== distances.size ||
+          new Set(target.scope_ids).size !== distances.size || target.scope_ids.some(id => !distances.has(id))) fail('Target scope coverage mismatch');
+      nextPhase('composition');
+      if (!Array.isArray(target.provinces) || target.provinces.length !== provinces.size) fail('Province coverage mismatch');
+      const targetIds = new Set();
+      for (const p of target.provinces) {
+        if (!p || targetIds.has(p.id) || !provinces.has(p.id) || typeof p.occupied_by_hostile !== 'boolean' ||
+            p.owned_by_player !== provinces.get(p.id).owned_by_player) fail('Province coverage/ownership changed between readers');
+        if (!distances.has(p.id) && p.occupied_by_hostile) fail('Unscanned outside-scope occupation');
+        targetIds.add(p.id); provinces.get(p.id).occupied_by_hostile = p.occupied_by_hostile;
+      }
       const goals = new Set([input.center, initial.province]), enemies = [], enemyIds = new Set();
       if (!Array.isArray(target.enemies) || target.enemies.length > 100000) fail('Invalid enemy coverage');
       for (const e of target.enemies) {
-        if (!e || e.visible !== true || typeof e.legally_attackable !== 'boolean' || !provinces.has(e.province)) fail('Invalid visible enemy');
+        if (!e || e.visible !== true || typeof e.legally_attackable !== 'boolean' || !distances.has(e.province)) fail('Invalid visible enemy');
         const id = id64(e.key.id); if (enemyIds.has(id)) fail('Duplicate enemy identity'); enemyIds.add(id);
         if (typeof input.resolveEnemyGeneration !== 'function' && input.sessionScopedIds !== true) fail('Host enemy-generation policy required');
         const generation = typeof input.resolveEnemyGeneration === 'function' ? id64(input.resolveEnemyGeneration(id, sessionId), true) : '0';
@@ -155,7 +187,7 @@ function createNativeSnapshot(module) {
         if (!Number.isSafeInteger(targetProvince) || !provinces.has(targetProvince)) fail('Invalid current target'); goals.add(targetProvince);
       }
       if (goals.size > 256) fail('Too many route goals; no unqueried target may be marked unreachable');
-      phase = 'routes'; const route = routes.readRoutes({ army, armyId, world: ptr(initial.world), uiThreadId: input.uiThreadId, goals: [...goals] });
+      nextPhase('routes'); const route = routes.readRoutes({ army, armyId, world: ptr(initial.world), uiThreadId: input.uiThreadId, goals: [...goals] });
       const routeRejections = Array.isArray(route.rejections) ? route.rejections.slice(0, 8).map(boundedRouteDiagnostic).filter(Boolean) : [];
       if (route.routes_complete !== true || route.unchangedPath !== true || !route.exact_routes) {
         routeDiagnostic = { reason: String(route.reason || 'Incomplete route result').slice(0, 512), poisoned: route.poisoned === true,
@@ -173,14 +205,16 @@ function createNativeSnapshot(module) {
         if (reachable === unreachable.has(id) || (reachable && (!Number.isSafeInteger(steps[id]) || steps[id] < 0 || (id !== initial.province && steps[id] === 0)))) fail('Ambiguous native route result');
       }
       for (const id of Object.keys(steps)) if (!goals.has(Number(id))) fail('Unexpected native route goal');
-      phase = 'final'; stable();
+      nextPhase('final'); stable();
       const snapshot = { session_id: sessionId, snapshot_id: snapshotId, day: initial.day, complete: true, paused: initial.paused,
         army: { key: { id: armyId, generation: ownGeneration }, province: initial.province, destination: initial.destination,
           in_battle: initial.inBattle, retreating: initial.retreating, movement_locked: initial.locked, can_accept_orders: false },
         provinces: [...provinces.values()], range_edges: edges, enemies,
         routes: { snapshot_id: snapshotId, complete: true, path_context: route.exact_routes.path_context, steps: { ...steps } } };
       return { snapshot_complete: true, snapshot, orders_permitted: false, range: [...distances.keys()],
-        evidence: { pause: 'native-0x7e01b0', own_target_scan_eligible: initial.nonempty && !initial.exiled && target.attacker_eligible === true,
+        evidence: { timing_ms: timingProof(), memory_queries: { ...metrics },
+          reader_metrics: { geography: geo.count || null, targets: target.count || null, routes: route.read_metrics || null },
+          pause: 'native-0x7e01b0', own_target_scan_eligible: initial.nonempty && !initial.exiled && target.attacker_eligible === true,
           order_eligibility: 'unresolved unified native predicate; can_accept_orders forced false',
           army_flags: 'verified land offsets C0/202/203/204', destination: 'validated actual path tail',
           routes: 'complete for every current decision candidate plus current target and return center',
@@ -190,7 +224,7 @@ function createNativeSnapshot(module) {
           generation: typeof input.resolveEnemyGeneration === 'function' ? 'host supplied per session; no inferred pointer-based generation' :
             'explicit sessionScopedIds prototype policy: enemy generation0; intra-session native-ID reuse unverified; orders forbidden', fow: JSON.parse(certificate) } };
     } catch (e) { return failed(String(e), phase); }
-    finally { busy = false; }
+    finally { busy = false; readableRegions = []; recentRegion = null; memoryMetrics = null; }
   }
   return Object.freeze({ read, status: () => ({ busy, routes: routes.status() }) });
 }

@@ -73,6 +73,17 @@ class CoreClientIntegrationTests(unittest.TestCase):
         core.ack(retry.command.sequence, accepted=True)
         self.assertEqual(core.preview(world), [1, 2, 3, 4])
 
+    def test_bind_verified_configuration_retains_fixed_center(self):
+        core = self.client()
+        world = snapshot()
+        core.bind_configuration(world, center=3, radius=1, enabled=True)
+        self.assertEqual(core.configuration().center, 3)
+        self.assertEqual(core.preview(world), [2, 3, 4])
+        self.assertEqual(core.tick(world).command.destination, 2)
+        with self.assertRaises(BridgeError):
+            core.bind_configuration(world, center=999, radius=1, enabled=True)
+        self.assertFalse(core.configuration().enabled)
+
     def test_preview_ignores_forts_and_needs_no_route_evidence(self):
         core = self.client()
         world = snapshot()

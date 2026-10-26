@@ -168,3 +168,25 @@ for(const failure of ['manager','module-cleanup','hook-cleanup','factory','rende
 }
 assert.ok(source.indexOf('rpc.exports =') < source.indexOf('if (install())'), 'cleanup RPC must exist before installation');
 console.log('daily-update deferral and partial-install rollback tests passed');
+vm.runInNewContext(`
+  const events=[],failureReasons=[];
+  const combatRuntime={boundaryFailure:reason=>failureReasons.push(reason)};
+  const Process={getCurrentThreadId:()=>7}, managerDepth=1;
+  const emit=(event,data)=>events.push({event,...data});
+  const at=()=>({readPointer(){throw Error('No world during fault')}});
+  ${extract('forwardOriginal')}
+  let calls=0;
+  const receiver={toString:()=> '0x123'}, marker=new Error('synthetic forward failure');
+  assert.equal(forwardOriginal('ok',()=>{calls++;return 42},receiver,1),42);
+  assert.equal(calls,1);assert.equal(events.length,0);
+  for(let i=0;i<9;i++) assert.throws(()=>forwardOriginal('manager-update',()=>{calls++;throw marker},receiver,0),e=>e===marker);
+  assert.equal(calls,10,'a failed original is never retried');
+  assert.equal(events.length,5,'log first three then power-of-two occurrence counts');
+  assert.equal(events[0].threadId,7);assert.equal(events[0].receiver,'0x123');
+  assert.equal(events[0].world.unreadable,true);assert.equal(events[0].count,1);
+  assert.equal(failureReasons.length,9,'every failure remains visible to runtime fault boundary');
+`,{assert});
+assert.match(source,/const forwardOptions = \{ abi: 'win64', scheduling: 'cooperative', exceptions: 'propagate' \}/);
+assert.match(source,/new NativeFunction\(updateAddress, 'void', \['pointer', 'uint8'\], forwardOptions\)/);
+assert.match(source,/new NativeFunction\(managerAddress, 'void', \['pointer', 'uint8'\], forwardOptions\)/);
+console.log('native original forwarding error context, no-retry and bounded logging tests passed');

@@ -5,9 +5,9 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '../tools/native_routes_module.js'), 'utf8');
-function fixture(mode = 'normal') {
+function fixture(mode = 'normal', sharedMemoryHelper = false) {
   const memory = new Map();
-  const state = { mode, calls: 0, freed: [], outputs: [], ownHeaders: [], rangeReads: [], tid: 7, serial: 0x500000000n };
+  const state = { mode, calls: 0, freed: [], outputs: [], ownHeaders: [], rangeReads: [], rangeRecords: [], tid: 7, serial: 0x500000000n };
   const value = x => x instanceof U64 ? x.n : BigInt(x);
   class U64 {
     constructor(n) { this.n = value(n); }
@@ -64,10 +64,27 @@ function fixture(mode = 'normal') {
   const Process = { arch: 'x64', getCurrentThreadId: () => state.tid,
     findRangeByAddress: p => {
       state.rangeReads.push(p.toString());
-      if (p.isNull() || (mode === 'cloakedHeader' && state.ownHeaders.some(h => p.compare(h) >= 0 && p.compare(h.add(0x18)) < 0)) ||
-          (mode === 'cloakedGameHeader' && p.equals(army.add(0x100))) ||
-          (mode === 'cloakedGameNode' && state.outputs.includes(p.toString()))) return null;
-      return { base: ptr(0x100000000n), size: 0x1000000000, protection: 'rw-' };
+      if (p.isNull() || state.denyMemory) return null;
+      // A real OS range cannot simultaneously span a cloaked/unreadable hole.
+      // Clip the mock's readable ranges around hidden spans so cache coverage
+      // is tested against coherent memory maps, including new query allocations.
+      const hidden = mode === 'cloakedHeader' ? state.ownHeaders.map(h => [h, h.add(0x18)]) :
+        mode === 'cloakedGameHeader' ? [[army.add(0x100), army.add(0x118)]] :
+        mode === 'cloakedGameNode' ? state.outputs.map(x => [ptr(x), ptr(x).add(0x20)]) : [];
+      let base = ptr(0x100000000n), end = ptr(0x1100000000n);
+      for (const [start, stop] of hidden) {
+        if (p.compare(start) >= 0 && p.compare(stop) < 0) return null;
+        if (stop.compare(p) <= 0 && stop.compare(base) > 0) base = stop;
+        if (start.compare(p) > 0 && start.compare(end) < 0) end = start;
+      }
+      if (state.fragmentSize) {
+        const fragmentBase = ptr(p.n / BigInt(state.fragmentSize) * BigInt(state.fragmentSize));
+        const fragmentEnd = fragmentBase.add(state.fragmentSize);
+        if (fragmentBase.compare(base) > 0) base = fragmentBase;
+        if (fragmentEnd.compare(end) < 0) end = fragmentEnd;
+      }
+      state.rangeRecords.push([base.toString(), end.toString()]);
+      return { base, size: Number(end.sub(base).toString()), protection: 'rw-' };
     } };
   function NativeFunction(p, result, args, options) {
     assert.equal(options.abi, 'win64'); assert.equal(options.scheduling, 'exclusive');
@@ -111,10 +128,15 @@ function fixture(mode = 'normal') {
     };
   }
   const sandbox = { Process, Memory, NativeFunction, ptr, uint64, Date, Uint8Array };
+  if (sharedMemoryHelper) {
+    const memoryQuery = Process.findRangeByAddress;
+    sandbox.createNativeMemoryQuery = () => address => state.helperReject ? null : memoryQuery(address);
+    Process.findRangeByAddress = () => assert.fail('Installed helper must not fall back to Process.findRangeByAddress');
+  }
   vm.createContext(sandbox); vm.runInContext(source, sandbox);
   const reader = sandbox.createNativeRoutesModule({ base, path: 'C:/work/game-stage/eu4.exe' });
   const input = { army, armyId: '0xfedcba9800000036', world, uiThreadId: 7, goals: [3] };
-  return { reader, input, state, army, world, original };
+  return { reader, input, state, army, world, original, list };
 }
 let checks = 0;
 function test(name, f) { f(); checks++; process.stdout.write('ok ' + name + '\n'); }
@@ -205,7 +227,7 @@ for (const goal of [1, 3]) test('cloaked owned header works for goal ' + goal + 
   const f = fixture('cloakedHeader'); f.input.goals = [goal]; const r = f.reader.readRoutes(f.input);
   assert.equal(r.routes_complete, true); assert.equal(f.reader.status().poisoned, false); allFreed(f);
   for (const h of f.state.ownHeaders) assert.equal(f.state.rangeReads.includes(h.toString()), false);
-  for (const n of f.state.outputs) assert(f.state.rangeReads.includes(n), 'game-owned output nodes remain checked');
+  for (const n of f.state.outputs) assert(f.state.rangeRecords.some(([start, end]) => BigInt(n) >= BigInt(start) && BigInt(n) + 0x20n <= BigInt(end)), 'game-owned nodes require a proven readable range, possibly cached');
 });
 test('cloaked game army header is not granted an owned-buffer bypass', () => {
   const f = fixture('cloakedGameHeader'), r = f.reader.readRoutes(f.input);
@@ -215,5 +237,70 @@ test('cloaked game output node is rejected and cleanup reported unsafe', () => {
   const f = fixture('cloakedGameNode'), r = f.reader.readRoutes(f.input);
   assert.equal(r.routes_complete, false); assert.equal(r.poisoned, true); assert.equal(f.state.freed.length, 0);
   assert.match(r.reason, /Unsafe output cleanup.*Unreadable/);
+});
+test('private synchronous route consumer keeps temporary path until complete callback', () => {
+  const f = fixture(); let called = false;
+  const r = f.reader.withRoute(f.input, route => {
+    called = true; assert.equal(f.state.freed.length, 0); assert.deepEqual(Array.from(route.ids), [2, 3]);
+    assert.equal(route.origin, 1); assert.equal(route.destination, 3);
+    const installed = f.list(f.army.add(0x100), [2, 3], false);
+    f.state.installed = installed.map(p => p.toString()); return { accepted: true };
+  });
+  assert(called); assert.equal(r.routes_complete, true); assert.equal(r.consumed, true); assert.equal(r.result.accepted, true);
+  assert.equal(r.query_diagnostic.cleanup_confirmed, true); allFreed(f);
+  for (const p of f.state.installed) assert(!f.state.freed.includes(p));
+});
+test('private consumer refusal frees only query-owned nodes', () => {
+  const f = fixture(), r = f.reader.withRoute(f.input, () => { throw Error('Authorization revoked'); });
+  assert.equal(r.routes_complete, false); assert.match(r.reason, /Authorization revoked/); assert.equal(r.poisoned, false); allFreed(f);
+});
+test('nonland and rejected routes never invoke private consumer', () => {
+  for (const mode of ['seaRoute', 'noRoute']) { const f = fixture(mode); const r = f.reader.withRoute(f.input, () => assert.fail('Forbidden callback'));
+    assert.equal(r.routes_complete, true); assert.notEqual(r.consumed, true); allFreed(f); }
+});
+test('consumer changing installed path to borrow input is quarantined without freeing it', () => {
+  const f = fixture(), r = f.reader.withRoute(f.input, route => {
+    f.army.add(0x100).writePointer(route.list.readPointer()); f.army.add(0x108).writePointer(route.list.add(8).readPointer());
+    f.army.add(0x110).writeS32(route.ids.length); return true;
+  });
+  assert.equal(r.routes_complete, false); assert.equal(r.poisoned, true); assert.equal(f.state.freed.length, 0);
+});
+test('private consumer forbids multigoal and asynchronous results', () => {
+  const f = fixture(); f.input.goals = [1, 3]; assert.equal(f.reader.withRoute(f.input, () => true).routes_complete, false); assert.equal(f.state.calls, 0);
+  f.input.goals = [3]; const r = f.reader.withRoute(f.input, () => ({ then() {} })); assert.equal(r.routes_complete, false); assert.match(r.reason, /Asynchronous/); allFreed(f);
+});
+test('readable spans are reused within an operation and empty after success', () => {
+  const f = fixture(), r = f.reader.readRoutes(f.input);
+  assert.equal(r.routes_complete, true); assert(r.read_metrics.cacheHits > 0);
+  assert(r.read_metrics.rangeQueries < r.read_metrics.spanChecks); assert.equal(f.reader.status().cachedReadableSpans, 0);
+});
+test('no readable span survives into a later successful or failing operation', () => {
+  const f = fixture(), first = f.reader.readRoutes(f.input); assert.equal(first.routes_complete, true);
+  const count = f.state.rangeReads.length, second = f.reader.readRoutes(f.input);
+  assert.equal(second.routes_complete, true); assert(second.read_metrics.rangeQueries > 0); assert(f.state.rangeReads.length > count);
+  f.state.denyMemory = true; const third = f.reader.readRoutes(f.input);
+  assert.equal(third.routes_complete, false); assert.equal(third.read_metrics.rangeQueries, 1);
+  assert.equal(third.read_metrics.cacheHits, 0); assert.equal(f.reader.status().cachedReadableSpans, 0);
+});
+test('cache bounds hold across many small readable regions', () => {
+  const f = fixture(); f.state.fragmentSize = 0x100; const r = f.reader.readRoutes(f.input);
+  assert.equal(r.routes_complete, true); assert.equal(r.read_metrics.peakCachedSpans, f.reader.status().maxReadableSpans);
+  assert(r.read_metrics.rangeQueries > 256); assert.equal(f.reader.status().cachedReadableSpans, 0);
+});
+test('consumer native mutation invalidates cached spans before cleanup', () => {
+  const f = fixture(), r = f.reader.withRoute(f.input, () => { f.state.denyMemory = true; return true; });
+  assert.equal(r.routes_complete, false); assert.equal(r.poisoned, true); assert.equal(f.state.freed.length, 0);
+  assert.equal(f.reader.status().cachedReadableSpans, 0);
+});
+test('failed and reentrant route reads do not retain or corrupt outer cache', () => {
+  const f = fixture(); const r = f.reader.withRoute(f.input, () => {
+    const nested = f.reader.readRoutes(f.input); assert.equal(nested.routes_complete, false); assert.match(nested.reason, /Reentrant/); return true;
+  });
+  assert.equal(r.routes_complete, true); assert.equal(f.reader.status().cachedReadableSpans, 0); allFreed(f);
+  const bad = fixture('badTail'); assert.equal(bad.reader.readRoutes(bad.input).routes_complete, false); assert.equal(bad.reader.status().cachedReadableSpans, 0);
+});
+test('shared memory helper is preferred and a failed helper query never falls back', () => {
+  const f = fixture('normal', true); assert.equal(f.reader.readRoutes(f.input).routes_complete, true);
+  f.state.helperReject = true; const r = f.reader.readRoutes(f.input); assert.equal(r.routes_complete, false); assert.match(r.reason, /Unreadable/);
 });
 process.stdout.write(`${checks} native route tests passed\n`);

@@ -5,6 +5,7 @@
  */
 function createTargetReader(base) {
   'use strict';
+  const queryReadableRange = typeof createNativeMemoryQuery === 'function' ? createNativeMemoryQuery() : address => Process.findRangeByAddress(address);
   const at = rva => base.add(rva);
   const MAX_PROVINCES = 50000, MAX_UNITS = 100000, MAX_COUNTRIES = 32767, MAX_MS = 5000;
   let busy = false, last = null;
@@ -27,7 +28,7 @@ function createTargetReader(base) {
         }
         r = low ? regions[low - 1] : null;
         if (!r || cursor.compare(r.end) >= 0) {
-          const found = Process.findRangeByAddress(cursor);
+          const found = queryReadableRange(cursor);
           if (!found || !found.protection.includes('r')) fail('Unreadable game memory');
           r = { base: found.base, end: found.base.add(found.size) }; regions.splice(low, 0, r);
         }
@@ -127,6 +128,28 @@ function createTargetReader(base) {
       if (!total || !initial.world.add(0x1ca8).readPointer().equals(first)) fail('World/map province mismatch');
       const originId = origin.add(0x20).readS32();
       if (originId <= 0 || originId >= total || !first.add(originId * 0x2e10).equals(origin)) fail('Invalid army province');
+      // Optional same-operation geography coverage. Outside this proven scope
+      // no enemy/controller data is needed by the regional decision. Retain the
+      // full province identity/ownership DTO while leaving occupation false there.
+      let scopeIds = null, scopeProvinces = null;
+      if (input.scope !== undefined) {
+        const scope = input.scope;
+        if (!scope || scope.world !== initial.world.toString() || scope.day !== initial.day ||
+            scope.player !== initial.player.value.toString() || scope.armyId !== armyId.toString() || scope.origin !== originId ||
+            !Array.isArray(scope.ids) || !Array.isArray(scope.provinces) || !scope.ids.length ||
+            scope.provinces.length > MAX_PROVINCES || scope.ids.length > scope.provinces.length) fail('Invalid target scope context');
+        scopeProvinces = new Map();
+        for (const p of scope.provinces) {
+          if (!p || !Number.isSafeInteger(p.id) || p.id <= 0 || p.id >= total || scopeProvinces.has(p.id) || typeof p.owned_by_player !== 'boolean') fail('Invalid target scope province');
+          scopeProvinces.set(p.id, { id: p.id, owned_by_player: p.owned_by_player, occupied_by_hostile: false });
+        }
+        scopeIds = new Set();
+        for (const id of scope.ids) {
+          if (!scopeProvinces.has(id) || scopeIds.has(id)) fail('Invalid target scope IDs');
+          scopeIds.add(id);
+        }
+        if (!scopeProvinces.has(originId)) fail('Target scope omits origin metadata');
+      }
       const relations = new Map();
       // Exact controller->army-owner relation used at native D4FE76..D4FED9.
       // Do not call that routine: it performs arrival/siege side effects.
@@ -147,18 +170,23 @@ function createTargetReader(base) {
         }
         relations.set(key, hostile); return hostile;
       }
-      const provinces = [], enemies = [], observed = [], seenUnits = new Set(), seenIds = new Set();
+      const provinces = scopeProvinces ? [...scopeProvinces.values()] : [], enemies = [], observed = [], seenUnits = new Set(), seenIds = new Set();
       const metrics = { provinceCount: total, visibleLandCount: 0, visibleUnitNodes: 0,
-        nativeHostilityCalls: 0, occupationRelationQueries: 0, hostileOccupiedCount: 0, enemyCount: 0 };
+        nativeHostilityCalls: 0, occupationRelationQueries: 0, hostileOccupiedCount: 0, enemyCount: 0,
+        scopeProvinceCount: scopeIds ? scopeIds.size : null };
       phase = 'visible-targets';
-      for (let id = 1; id < total; ++id) {
+      const scanIds = scopeIds ? [...scopeIds] : Array.from({ length: total - 1 }, (_, i) => i + 1);
+      for (const id of scanIds) {
         if ((id & 255) === 0) checkTime();
         const p = first.add(id * 0x2e10);
         if (p.add(0x20).readS32() !== id) fail('Province ID/index mismatch');
         const g = p.add(0x28).readPointer(); readable(g, 0x230);
         if (g.add(0x150).readS32() !== id) fail('Province geometry ID mismatch');
         const flags = g.add(0x228).readU8();
-        if (!(flags & 8) || (flags & 0x10) || (g.add(0x229).readU8() & 8)) continue;
+        if (!(flags & 8) || (flags & 0x10) || (g.add(0x229).readU8() & 8)) {
+          if (scopeIds) fail('Target scope contains inadmissible land');
+          continue;
+        }
         const fog958 = p.add(0x958).readU8(), fog959 = p.add(0x959).readU8();
         const hidden = (fog959 & 0x20) !== 0 && (fog958 & 2) !== 0;
         const owner = tagAt(p.add(0x468));
@@ -174,7 +202,11 @@ function createTargetReader(base) {
           ++metrics.occupationRelationQueries;
           if (occupied) ++metrics.hostileOccupiedCount;
         }
-        provinces.push({ id, owned_by_player: owned, occupied_by_hostile: occupied });
+        if (scopeProvinces) {
+          const expected = scopeProvinces.get(id);
+          if (expected.owned_by_player !== owned) fail('Scoped ownership changed since geography');
+          expected.occupied_by_hostile = occupied;
+        } else provinces.push({ id, owned_by_player: owned, occupied_by_hostile: occupied });
         if (hidden) continue;
         ++metrics.visibleLandCount;
         // Critical privacy boundary: never even read p+350 for hidden provinces.
@@ -253,7 +285,8 @@ function createTargetReader(base) {
       const result = { targets_complete: true, orders_permitted: false, sessionId: input.sessionId,
         world: initial.world.toString(), player: tagText(initial.player), day: initial.day,
         armyId: '0x' + armyId.toString(16), origin: originId, attacker_eligible: attackerEligible,
-        provinces, enemies, count: metrics, evidence: { fow: JSON.parse(epochProof), specialCountryIndices: special,
+        provinces, enemies, scope_ids: scopeIds ? [...scopeIds] : null, count: metrics, evidence: { fow: JSON.parse(epochProof), specialCountryIndices: special,
+          completeness: scopeIds ? 'all decision targets inside supplied same-operation geographic scope; outside occupation unscanned' : 'all visible target provinces',
           hostility: 'native-0xd54a60', occupation: 'controller-country-inline-0xd4fe76',
           target_states: 'nonempty-land-army-not-retreating-not-exiled',
           native_routes: 'not-read', command_eligibility: 'not-complete', generation: 'caller-must-bind-session',

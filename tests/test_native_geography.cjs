@@ -95,7 +95,7 @@ function fixture() {
   });
   vm.runInContext(source, context);
   const reader = context.createGeographyReader(base);
-  return { state, reader, run: () => reader.read({ panel, uiThreadId: 7 }), set, geometries, edges, panel, world };
+  return { state, reader, run: (scope = {}) => reader.read({ panel, uiThreadId: 7, ...scope }), set, geometries, edges, panel, world };
 }
 
 {
@@ -178,4 +178,55 @@ function fixture() {
   assert.throws(f.run, /Daily update is in progress.*phase=final-validation/);
   assert.equal(f.reader.status().last.ok, false);
 }
-console.log('native_geography: 15 synthetic graph/ABI/fail-closed checks passed');
+function scopeIds(graph, center, radius) {
+  const distance=new Map([[center,0]]), queue=[center];
+  for(let i=0;i<queue.length;i++) {
+    const from=queue[i],depth=distance.get(from);if(depth>=radius)continue;
+    for(const [a,b] of graph.range_edges)if(a===from&&!distance.has(b)){distance.set(b,depth+1);queue.push(b);}
+  }
+  return [...distance.keys()].sort((a,b)=>a-b);
+}
+{
+  const f=fixture(), graph=f.run({center:1,radius:0});
+  assert.deepEqual(f.state.calls.filter(c=>c[0]==='access').map(c=>c[1]),[1]);
+  assert.deepEqual(scopeIds(graph,1,0),[1]);assert.equal(graph.provinces.length,3,'complete province coverage retained');
+  assert.equal(graph.evidence.movement_map_truncated,false);
+}
+{
+  const f=fixture(), graph=f.run({center:3,radius:0});
+  assert.deepEqual(f.state.calls.filter(c=>c[0]==='access').map(c=>c[1]),[1,3]);
+  assert.equal(graph.evidence.query_scope.originIncludedSeparately,true);assert.deepEqual(scopeIds(graph,3,0),[3]);
+}
+{
+  const f=fixture(), full=f.run();f.state.calls.length=0;
+  const scoped=f.run({center:2,radius:1});
+  assert.deepEqual(scopeIds(scoped,2,1),scopeIds(full,2,1));
+  assert.deepEqual(f.state.calls.filter(c=>c[0]==='access').map(c=>c[1]),[1,2]);
+  assert.equal(scoped.provinces.length,full.provinces.length);
+}
+for(const blocked of [false,true]) {
+  const f=fixture();f.state.blocked=blocked;
+  const full=f.run(), scoped=f.run({center:1,radius:1});
+  assert.deepEqual(scopeIds(scoped,1,1),scopeIds(full,1,1),'strait blocking remains native, topology only bounds access work');
+  assert.equal(scoped.count.nativeStraitCalls,2);
+}
+{
+  const f=fixture();f.state.blocked=true;f.set(f.edges[4].add(0x1c),0);
+  const full=f.run();
+  for(const radius of [1,2])assert.deepEqual(scopeIds(f.run({center:1,radius}),1,radius),scopeIds(full,1,radius));
+  assert.deepEqual(scopeIds(f.run({center:1,radius:1}),1,1),[1,2]);
+  assert.deepEqual(scopeIds(f.run({center:1,radius:2}),1,2),[1,2,3],'legal geographic detour retained within requested radius');
+  f.state.denied.add(2);const deniedFull=f.run(), deniedScoped=f.run({center:1,radius:2});
+  assert.deepEqual(scopeIds(deniedScoped,1,2),scopeIds(deniedFull,1,2));assert.deepEqual(scopeIds(deniedScoped,1,2),[1]);
+}
+{
+  for(const scope of [{center:1},{radius:1},{center:4,radius:1},{center:1,radius:-1},{center:1,radius:1.5}]) {
+    const f=fixture();assert.throws(()=>f.run(scope),/scope|Scope/);assert.equal(f.state.calls.length,0);
+  }
+}
+{
+  const f=fixture();f.set(f.edges[6].add(0x1c),99);
+  assert.throws(()=>f.run({center:1,radius:0}),/Invalid adjacency record/,'topology outside radius is still validated before native queries');
+  assert.equal(f.state.calls.length,0);
+}
+console.log('native_geography: 23 synthetic graph/ABI/scope/fail-closed checks passed');

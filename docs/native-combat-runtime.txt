@@ -1,0 +1,159 @@
+Regional combat shared native coordinator
+2026-10-26
+Approved exe SHA256: 97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e
+
+Composition
+Load geography, targets, routes, snapshot, orders, settings module, save bridge,
+combat runtime, then range preview. The preview exclusively owns the army panel
+and manager replacements, RPC queue, renderer hooks and script pin. Combat
+shares this pump and remains active when the army panel is closed. Native calls
+run after original work on the established UI thread, outside daily updates.
+Set PROBE_CONFIG.path to the exact host SHA-verified executable path. Set
+settings/combat true for integration. singlePlayerConfirmed must come from a
+controlled single-player session; no native network-mode predicate is recovered.
+It is a host assertion, not independent engine proof of single-player mode.
+
+RPC protocol
+combatstate(): sessionId, day, configs, native order state and FOW counters.
+combatsnapshot({armyId,currentTarget?}): queued on the native UI thread; returns
+  snapshot_complete, snapshot, evidence, config and a runtime-issued token.
+  token = {sessionId,armyGeneration,taskRevision,manualEpoch,sequence}.
+combatcommand({armyId,token,action:'move'|'stop',destination?}): consumes the token
+  once. Same day/session/configuration/army/owner is required. The coordinator
+  reads a complete fresh snapshot and verifies the enemy identity is still at
+  the proposed destination or the province remains an eligible own lost
+  province. Center return remains eligible. Native writer rechecks ordinary
+  order eligibility and route ownership before any mutation.
+combatdisable({armyId,reason}): disables task; normal external invalidation
+  revokes order ownership and never erases an external/manual path.
+combatrestore({sessionId,configs}): exact current session required; configs use
+  armyId/army_id, enabled, centerProvinceId/center, radius. Fresh complete own
+  roster resolves IDs; missing/nonland units are discarded. Restore does not
+  reuse path receipts or cached pointers from the old session.
+savestatus()/savedispose(): await bridge safeToUnload before ordinary dispose().
+The shared disposal refuses to release callbacks/pin if bridge or runtime
+cleanup is incomplete. Partial installation remains pinned if factory cleanup
+cannot be confirmed, rather than claiming successful unloading.
+
+Events
+rc-combat: combat-config, combat-due, combat-disabled, combat-command,
+combat-restored, combat-session-invalidated and combat-hook-error.
+combat-due carries sessionId/day and configuration; emitted once per game date
+per configuration. Host may poll state and retry snapshots before consuming a
+date when paused/FOW-unready/busy. Host must use its C++ command sequence only
+for core acknowledgement; native token sequence is separate and monotonic.
+Button-off leaves stopPending=true until an owned Stop is accepted. Snapshots
+continue for that disabled configuration, but move commands cannot be issued.
+Radius application preserves native route receipts while invalidating older
+tokens. Actual cancellation remains subject to lock/battle/retreat/pause gates.
+
+Identity and visibility
+Own roster: native FOW code at RVA8275E0 reads country+D18 linked list, payload
++0 and next+10. Evidence work/native-hostility/fow3.txt lines154-157. Country
+manager RVA233D8D0 +118 indexes country pointers by signed tag index. Country
++20 full tag, army+D0 full owner tag, army+20 full native ID and land vtable
+1C42540 are checked. Every context resolves this roster before dereferencing
+a cached Army*. Cycles, duplicate IDs, unsupported types and changed membership
+fail closed. Navy vtable1CCA7E0 is recognized but never admitted as land.
+Runtime own generation increments for newly bound/restored instances. Saved
+generation is explicitly0 per native-army-identity-findings.txt. Full native
+enemy IDs are scoped to each load-invalidated session; exceptional intra-session
+ID reuse remains unverified. Normal native allocation increments its counter.
+FOW certificate is produced only by a naturally completed 8275E0 call and
+bound to world/player/day/session/thread. Outside-refresh setters, day updates,
+load entry and world/player changes invalidate it. Hidden units are still
+filtered by the existing target reader before unit-list traversal.
+
+Manual/defeat boundaries
+External D50340/D4FCB0 calls conservatively disable the matching managed army;
+own writes are exempt only while inside the coordinator's writer call. Queued
+native Move/Stop command dispatch at14CA2D0 disables by exact typed army ID
+before execution, including an identical destination. This conservative rule
+can also catch an automatic engine path rewrite; march continuity needs live
+acceptance. Other mission contexts are blocked by the native writer.
+22BEA0 and22B5A0 settlement entry capture the validated losing land roster
+before destruction/retreat; each enabled losing army is disabled once. Load
+entry synchronously clears configs and tokens via the shared save bridge even
+if subsequent path extraction or loading fails.
+
+Verification in this change
+21 synthetic coordinator tests execute the actual module with fake native
+memory/reader/writer and cover due scheduling, moved/hidden enemy rejection,
+stale/replayed tokens, button-off cancellation, radius receipt preservation,
+manual takeover, fresh roster removal/cycles, single-player assertion gate,
+load rotation/restore, thread/daily boundaries and hook cleanup. Existing
+preview/settings tests and18 composite snapshot tests pass. This file records
+implementation and synthetic checks; it does not claim live automatic orders,
+save restoration, multiplayer restrictions or march continuity are proven.
+
+Live forwarding fault follow-up
+combat-live-01 recorded two uncaught "system error" exceptions; live-02 recorded
+501511 in approximately49 seconds, beginning after an ORDERS_BLOCKED decision
+and before any native Move or Stop. Source/column mapping identifies the
+originalManager NativeFunction forwarding call; the earlier snapshot reached
+the core but no command was requested. An exception-stealing side effect is a
+hypothesis, not a proven engine root cause. Frida documents that default steal
+unwinds native exceptions into JavaScript; propagate leaves native handling to
+the application: https://frida.re/docs/javascript-api/#nativefunction
+Only the original UI/manager forwarders now explicitly use win64/cooperative/
+propagate. Query/mutation adapters retain their prior exception settings. JS
+forwarding failures are logged with receiver/thread/depth/world and available
+native exception context, then rethrown without retry. Repeated diagnostic logs
+are bounded; runtime remains disabled after a forwarding failure until restart.
+Synthetic forwarding tests check no duplicate original invocation, exact
+exception rethrow and diagnostic counts. A fresh-process live test is required
+to determine whether native exception propagation fixes the observed fault.
+
+Bounded snapshot work and idle cancellation
+The coordinator now checks native order eligibility before the full world,
+target and route scan. Paused/locked/battle/mission/follower-blocked armies
+return snapshot_complete=false with phase=order-eligibility and the precise
+native reason. This uses the existing host retry protocol and never fabricates
+a complete world. Eligibility is checked again after any successful full scan.
+Geographic UI preview remains independent of these command restrictions.
+Button-off on an already idle army verifies the fresh own roster, same world/
+day and zero path head/tail/count twice. It clears stopPending, revokes any old
+receipt and emits combat-disabled with reason button-off-idle; no native Stop
+or world/route scan is needed. The host's existing disable-event handling
+forgets old core state. A zero count with either nonnull endpoint is rejected.
+Four additional tests cover blocked-scan avoidance/retry and idle cancellation.
+
+Snapshot performance measurement
+Composite snapshots now return evidence.timing_ms with entry/geography/targets/
+composition/routes/final/total durations and evidence.memory_queries with
+readable_calls/region_queries. Existing child-reader counts are included in
+evidence.reader_metrics. Failure results also contain bounded timing/query
+counters without partial army/target data. The snapshot's repeated stable-state
+checks now reuse validated memory regions only for that synchronous operation;
+all cached spans are cleared on both success and failure. No cross-frame game
+values or page protections are cached. Three new tests prove reduced repeated
+OS queries, protection refresh after a prior success, cleanup after failure and
+the timing response contract. Total composite snapshot tests:21.
+Geography/target readers already had per-operation region caches. The live06
+sample measured total1735ms: entry94/geography340/targets1061/composition5/
+routes235/final0. These are one-army observations, not a general benchmark.
+
+Bounded geographic access and target scans
+The combat snapshot supplies center/radius to geography. All provinces and
+adjacency records are still validated. A topology-only radius ball ignores
+access, blocked straits and forts, so it is a superset of every legal radius
+path. Native access is queried only for that superset plus the current army
+origin. Native strait blocking still filters the resulting range edges. Full
+province ownership metadata remains available. Standalone geography reads
+without scope retain the previous full graph behavior.
+The composite then calculates exact geographic membership before target reads.
+The target reader accepts that same-operation scope bound to world/day/player/
+army/origin; it scans geometry/FOW/controller/unit lists only in that set. It
+rechecks scoped ownership against geography and never reads hidden unit lists.
+Outside-scope province occupation is deliberately unscanned/false, and the
+composite rejects outside-scope enemies or occupation assertions. This is
+complete for regional decisions because the core always requires geographic
+membership for both enemy and occupation targets (combat_core.cpp allowed).
+An old enemy absent from the new scope is invalidated without tracking its
+hidden/outside position. Native actual routes remain independent and may
+detour beyond the radius; return center/current origin/previous target are
+still queried explicitly. No cross-frame geographic or target values are
+cached. Tests cover access barriers, blocked/open straits, origin outside scope,
+native outside-radius detours, target privacy and invalid scope rejection.
+Current suites:23 geography/24 target/26 composite checks. Live timing after
+these scoped changes is still required; no speedup is claimed from mocks.

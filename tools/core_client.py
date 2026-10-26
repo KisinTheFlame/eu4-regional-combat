@@ -306,6 +306,7 @@ class CoreClient:
                                 C.POINTER(C.c_uint32), C.c_uint32, C.POINTER(C.c_uint32)],
             "rc_event": [C.c_uint64, C.c_uint32, C.POINTER(_Decision)],
             "rc_configuration": [C.c_uint64, C.POINTER(_Configuration)],
+            "rc_bind_configuration": [C.c_uint64, C.POINTER(_World), C.POINTER(_Configuration)],
         }
         for name, arguments in signatures.items():
             function = getattr(self._dll, name)
@@ -343,6 +344,18 @@ class CoreClient:
             return _decision(out)
 
     def enable(self, snapshot): return self._world(1, snapshot)
+
+    def bind_configuration(self, snapshot, *, center, radius, enabled):
+        """Bind verified same-session UI state or exact-save restored state."""
+        with self._lock:
+            packed = _Snapshot(snapshot)
+            current = self.configuration()
+            saved = _Configuration(C.sizeof(_Configuration), ABI_VERSION,
+                                   _ArmyKey(current.army_id, current.generation),
+                                   _integer(center, 32), _integer(radius, 32, signed=True),
+                                   int(_flag(enabled)), 0)
+            _check("bind_configuration", self._dll.rc_bind_configuration(
+                self._active(), C.byref(packed.world), C.byref(saved)))
     def disable(self, snapshot): return self._world(2, snapshot)
     def tick(self, snapshot): return self._world(3, snapshot)
     def begin_settings(self, snapshot): return self._world(4, snapshot)

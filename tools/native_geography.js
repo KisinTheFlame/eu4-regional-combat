@@ -5,6 +5,7 @@
  */
 function createGeographyReader(base) {
   'use strict';
+  const queryReadableRange = typeof createNativeMemoryQuery === 'function' ? createNativeMemoryQuery() : address => Process.findRangeByAddress(address);
   const at = rva => base.add(rva);
   const NULL = ptr(0);
   const MAX_PROVINCES = 50000, MAX_ID = 1000000, MAX_EDGES = 1000000, MAX_MS = 5000;
@@ -41,7 +42,7 @@ function createGeographyReader(base) {
         cached = low ? readableRegions[low - 1] : null;
         if (!cached || cursor.compare(cached.end) >= 0) {
           if (currentMetrics) ++currentMetrics.regionQueries;
-          const range = Process.findRangeByAddress(cursor);
+          const range = queryReadableRange(cursor);
           if (!range || !range.protection.includes('r')) spanError('Unreadable memory span', cursor, range);
           cached = { base: range.base, end: range.base.add(range.size) };
           readableRegions.splice(low, 0, cached);
@@ -122,6 +123,9 @@ function createGeographyReader(base) {
       if (!input || !Number.isInteger(input.uiThreadId) || input.uiThreadId <= 0 ||
           Process.getCurrentThreadId() !== input.uiThreadId) fail('Caller must supply its confirmed UI thread ID');
       if (!!input.panel === !!input.army) fail('Supply exactly one of panel or army');
+      const scoped = input.center !== undefined || input.radius !== undefined;
+      if (scoped && (!Number.isSafeInteger(input.center) || input.center <= 0 ||
+          !Number.isSafeInteger(input.radius) || input.radius < 0 || input.radius > 1000000)) fail('Invalid geographic query scope');
       phase = 'world-and-army';
       const initial = active();
       let army;
@@ -185,6 +189,33 @@ function createGeographyReader(base) {
         }
         deadline();
       }
+      // Any legal/access-filtered path of at most R hops is also a path in this
+      // more permissive topology. Thus only nodes in its R-hop ball can affect
+      // scope membership. Keep every province/adjacency validated above; this
+      // limits costly access calls, never the independent native movement map.
+      let relevant = null, queryScope = null;
+      if (scoped) {
+        phase = 'scope-topology';
+        const center = nodes.get(input.center);
+        if (!center || !center.land || center.lake || center.impassable) fail('Scope center is not admissible land');
+        const distance = new Map([[input.center, 0]]), queue = [input.center];
+        for (let i = 0; i < queue.length; i++) {
+          const node = nodes.get(queue[i]), depth = distance.get(node.id);
+          if (depth >= input.radius) continue;
+          for (let j = 0; j < node.degree; j++) {
+            const edge = node.adjacent.add(j * 0x24), type = edge.add(0x1c).readS32();
+            if (type !== 0 && type !== 1 && type !== 2) continue;
+            const next = nodes.get(edge.readS32());
+            if (!next || next.id <= 0 || !next.land || next.lake || next.impassable || distance.has(next.id)) continue;
+            distance.set(next.id, depth + 1); queue.push(next.id);
+          }
+          deadline();
+        }
+        relevant = new Set(distance.keys());
+        queryScope = { center: input.center, radius: input.radius, topologySupersetSize: relevant.size,
+          originIncludedSeparately: !relevant.has(origin) };
+        relevant.add(origin); // Preserve the independent current-origin access proof.
+      }
       phase = 'military-tag';
       const outTag = Memory.alloc(8);
       const returnedTag = getMilitaryTag(army, outTag); ++metrics.nativeTagCalls;
@@ -208,8 +239,10 @@ function createGeographyReader(base) {
       const provinces = [], range_edges = [], edgeKeys = new Set();
       phase = 'native-access';
       for (const node of candidates) {
-        node.allowed = haveAccess(army, node.province, 0, 0, 0, uint64('0x2d2d2d'), NULL, 0, NULL) !== 0;
-        ++metrics.nativeAccessCalls;
+        if (!relevant || relevant.has(node.id)) {
+          node.allowed = haveAccess(army, node.province, 0, 0, 0, uint64('0x2d2d2d'), NULL, 0, NULL) !== 0;
+          ++metrics.nativeAccessCalls;
+        }
         if (node.allowed) ++metrics.accessAllowedCount;
         const provinceOwner = tagAt(node.province.add(0x468));
         provinces.push({ id: node.id, owned_by_player: provinceOwner.valid && provinceOwner.value.compare(initial.player.value) === 0,
@@ -269,6 +302,7 @@ function createGeographyReader(base) {
         provinces, range_edges, count: metrics, geography_complete: true, targets_complete: false,
         orders_permitted: false, evidence: { purpose: 'range-preview-only', distance: 'geographical-equal-hops',
           forts_affect_range: false, access: 'native-army-vslot-0x120', straits: 'native-0x96f650',
+          query_scope: queryScope, movement_map_truncated: false,
           hostile_occupation: 'not-read-placeholder-false', enemies: 'not-read', routes: 'not-read',
           ui_thread: input.uiThreadId, native_queries_may_update_diagnostics: true } };
     } catch (e) {

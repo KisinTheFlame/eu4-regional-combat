@@ -1,16 +1,18 @@
-/* Restricted staged-game map-color prototype; no army task/order writes.
+/* Native map preview and optional shared combat host.
  * SHA256 97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e.
  * RPC enable(config?), disable(), status(), dispose(). Enable starts OFF.
  * With PROBE_CONFIG.settings=true, prepend native_settings_module.js and
  * native_geography.js. Follow revisioned preview-request events; toggling only
- * changes prototype configuration and preview, never submits army orders.
+ * changes configuration and preview. PROBE_CONFIG.combat=true additionally
+ * connects guarded combat RPCs; preview-only mode never submits army orders.
  * Native calls run from UI update/manager replacements, never the RPC thread.
  * Settings mode owns manager8137C0 too; do not load another manager replacement.
  */
 'use strict';
 const modules = Process.enumerateModules().filter(m => {
   const path = m.path.replace(/\\/g, '/').toLowerCase();
-  return path.includes('/work/game-stage/') && path.endsWith('/eu4.exe');
+  const configured = typeof PROBE_CONFIG !== 'undefined' && typeof PROBE_CONFIG.path === 'string' ? PROBE_CONFIG.path.replace(/\\/g, '/').toLowerCase() : null;
+  return (configured ? path === configured : path.includes('/work/game-stage/')) && path.endsWith('/eu4.exe');
 });
 if (Process.arch !== 'x64' || modules.length !== 1) throw Error('Ambiguous staged EXE');
 const mod = modules[0], at = rva => mod.base.add(rva);
@@ -31,9 +33,12 @@ const setMode = new NativeFunction(at(0x821ff0), 'void', ['pointer', 'int', 'uin
 // An Interceptor onEnter/onLeave listener suppresses nested Interceptor hooks.
 // A replacement runs outside that TLS listener guard: its native calls remain observable.
 const updateAddress = at(0x1450660);
-const originalUpdate = new NativeFunction(updateAddress, 'void', ['pointer', 'uint8']);
+// Forwarded engine functions must keep the engine's native exception handling.
+// Frida's default `steal` would unwind it and turn it into a JS "system error".
+const forwardOptions = { abi: 'win64', scheduling: 'cooperative', exceptions: 'propagate' };
+const originalUpdate = new NativeFunction(updateAddress, 'void', ['pointer', 'uint8'], forwardOptions);
 const managerAddress = at(0x8137c0);
-const originalManager = new NativeFunction(managerAddress, 'void', ['pointer', 'uint8']);
+const originalManager = new NativeFunction(managerAddress, 'void', ['pointer', 'uint8'], forwardOptions);
 let updateReplaced = false, managerReplaced = false, managerDepth = 0, currentPanel = null;
 let installationReady = false, installationError = null, settingsFactoryUnconfirmed = false;
 const emit = (event, details = {}) => send(Object.assign({ source: 'rc-preview', event }, details));
@@ -47,6 +52,10 @@ const CENTER_COLOR = [0, 200, 255, 255]; // BGRA gold distinguishes the fixed ce
 const settingsEnabled = typeof PROBE_CONFIG !== 'undefined' && PROBE_CONFIG.settings === true;
 if (settingsEnabled && typeof createSettingsUI !== 'function') throw Error('Settings helper is not loaded');
 let settingsUI = null, settingsRevision = 0, settingsIntent = null, settingsFingerprint = null;
+let combatRuntime = null, combatFactoryUnconfirmed = false;
+let saveBridge = null;
+const combatEnabled = typeof PROBE_CONFIG !== 'undefined' && PROBE_CONFIG.combat === true;
+if (combatEnabled && (!settingsEnabled || typeof createCombatRuntime !== 'function')) throw Error('Combat requires settings and runtime helper');
 const settingsEvents = [];
 Script.pin();
 
@@ -85,7 +94,10 @@ function reconcileSettings(panel) {
   if (!settingsUI) return;
   // Events may originate in destructor listeners. Native refresh is deferred to
   // this replacement callback, outside Frida's nested-listener suppression.
-  settingsEvents.splice(0).forEach(event => send(event));
+  settingsEvents.splice(0).forEach(event => {
+    if (typeof combatRuntime !== 'undefined' && combatRuntime) combatRuntime.onSettings(event);
+    send(event);
+  });
   const snapshot = settingsSnapshot(panel), fingerprint = JSON.stringify(snapshot);
   if (fingerprint === settingsFingerprint) return;
   settingsRevision++; settingsIntent = null; settingsFingerprint = null;
@@ -113,6 +125,12 @@ function disposeSettingsOnUi() {
 function finishDispose(result) {
   // Never release borrowed callbacks merely because the map has been restored.
   if (settingsFactoryUnconfirmed) throw Error('Settings factory cleanup unconfirmed; retain script until target exit');
+  if (typeof combatFactoryUnconfirmed !== 'undefined' && combatFactoryUnconfirmed) throw Error('Combat factory cleanup unconfirmed');
+  if (typeof saveBridge !== 'undefined' && saveBridge && !saveBridge.status().safeToUnload) throw Error('Await savedispose before disposing the shared runtime');
+  if (typeof combatRuntime !== 'undefined' && combatRuntime) {
+    const proof = combatRuntime.disposeOnUi();
+    if (!proof.stopped || !proof.safeToUnload) throw Error('Combat cleanup unconfirmed');
+  }
   const settingsProof = disposeSettingsOnUi();
   while (hooks.length) { hooks[hooks.length - 1].detach(); hooks.pop(); }
   if (updateReplaced) { Interceptor.revert(updateAddress); updateReplaced = false; }
@@ -155,8 +173,34 @@ function layout() {
 }
 function error(where, e) {
   const message = String(e);
-  if (lastError !== where + ':' + message) emit('error', { where, message, generation });
+  if (lastError !== where + ':' + message) emit('error', { where, message, generation,
+    stack: e && typeof e.stack === 'string' ? e.stack.slice(0, 4096) : null });
   lastError = where + ':' + message;
+}
+function forwardOriginal(name, fn, receiver, flag) {
+  try { return fn(receiver, flag); }
+  catch (e) {
+    const counts = forwardOriginal.failures || (forwardOriginal.failures = new Map());
+    const count = (counts.get(name) || 0) + 1; counts.set(name, count);
+    let observedWorld = null;
+    try {
+      const w = at(0x233fe78).readPointer();
+      observedWorld = { pointer: w.toString(), day: w.isNull() ? null : w.add(0x1dd0).readS32(),
+        dailyUpdating: w.isNull() ? null : w.add(0x1e10).readU8() };
+    } catch (_) { observedWorld = { unreadable: true }; }
+    let nativeFrames = null;
+    try { if (e && e.context && typeof Thread !== 'undefined') nativeFrames = Thread.backtrace(e.context, Backtracer.ACCURATE).slice(0, 16).map(p => p.toString()); }
+    catch (_) { nativeFrames = ['unavailable']; }
+    if (count <= 3 || (count & (count - 1)) === 0) emit('native-forward-error', { name, count, receiver: receiver.toString(), flag, threadId: Process.getCurrentThreadId(),
+      managerDepth, world: observedWorld, message: String(e),
+      stack: e && typeof e.stack === 'string' ? e.stack.slice(0, 4096) : null,
+      nativeType: e && typeof e.type === 'string' ? e.type : null,
+      nativeAddress: e && e.address ? String(e.address) : null,
+      nativeFrames,
+      handling: 'Original call failed; not retried; combat disabled; exception rethrown' });
+    if (typeof combatRuntime !== 'undefined' && combatRuntime) combatRuntime.boundaryFailure('native-forward-' + name);
+    throw e;
+  }
 }
 function installRendererHooks() {
 hooks.push(Interceptor.attach(at(0x12fd9b0), {
@@ -237,6 +281,12 @@ function disable(reason) {
   return { enabled: false, restoredMode: original.mode, restorationSuccessful };
 }
 function run(job, panel) {
+  if (job.kind.startsWith('combat')) {
+    if (!combatRuntime) throw Error('Combat runtime unavailable');
+    const method = { combatsnapshot: 'snapshot', combatcommand: 'command', combatdisable: 'disable', combatrestore: 'restore' }[job.kind];
+    if (!method) throw Error('Unknown combat RPC');
+    return combatRuntime[method](job.value);
+  }
   if (job.kind === 'geography') {
     expectSettings(job.value, panel);
     if (typeof createGeographyReader !== 'function') throw Error('Geography helper is not loaded');
@@ -294,6 +344,7 @@ function pump(panel, hidden = false) {
       }
       reconcileSettings(panel);
     }
+    if (typeof combatRuntime !== 'undefined' && combatRuntime) combatRuntime.pump(tid);
     job = queue.shift();
     if (job) job.resolve(run(job, panel));
   }
@@ -306,7 +357,7 @@ function pump(panel, hidden = false) {
 }
 const updateReplacement = new NativeCallback(function (panel, updateFlag) {
   // Forward the exact recovered native ABI before processing our pending action.
-  originalUpdate(panel, updateFlag);
+  forwardOriginal('army-panel-update', originalUpdate, panel, updateFlag);
   currentPanel = panel;
   pump(panel);
 }, 'void', ['pointer', 'uint8']);
@@ -319,12 +370,13 @@ function pumpClosedSettings() {
 }
 const managerReplacement = new NativeCallback(function (m, flag) {
   managerDepth++;
-  try { originalManager(m, flag); }
+  try { forwardOriginal('manager-update', originalManager, m, flag); }
   finally { managerDepth--; }
   if (managerDepth || stopped || pumping || !settingsUI) return;
   try {
     if (!manager().equals(m)) throw Error('Unexpected settings manager receiver');
     pumpClosedSettings();
+    if (combatRuntime && uiWorldReady()) combatRuntime.pump(Process.getCurrentThreadId());
   } catch (e) { error('manager-close-pump', e); }
 }, 'void', ['pointer', 'uint8']);
 function enqueue(kind, value) {
@@ -334,6 +386,13 @@ function enqueue(kind, value) {
   return new Promise((resolve, reject) => queue.push({ kind, value, resolve, reject }));
 }
 rpc.exports = {
+  savestatus() { return saveBridge ? saveBridge.status() : { available: false, safeToUnload: true }; },
+  savedispose() { return saveBridge ? saveBridge.dispose() : { available: false, safeToUnload: true }; },
+  combatstate() { return combatRuntime ? combatRuntime.status() : { available: false }; },
+  combatsnapshot(value) { return enqueue('combatsnapshot', value); },
+  combatcommand(value) { return enqueue('combatcommand', value); },
+  combatdisable(value) { return enqueue('combatdisable', value); },
+  combatrestore(value) { return enqueue('combatrestore', value); },
   geography(value) { return enqueue('geography', value); },
   settingsstatus() { return { available: settingsUI !== null, revision: settingsRevision, intent: settingsIntent,
     panelCloseSupported: settingsEnabled, module: settingsUI ? settingsUI.status() : null }; },
@@ -367,12 +426,24 @@ function install() {
       settingsUI = createSettingsUI(mod, event => settingsEvents.push(event));
       settingsFactoryUnconfirmed = false;
     }
+    if (typeof combatEnabled !== 'undefined' && combatEnabled) {
+      if (typeof createNativeSaveBridge !== 'function') throw Error('Combat requires save bridge helper');
+      combatFactoryUnconfirmed = true;
+      combatRuntime = createCombatRuntime(mod, { emit: event => send(event), singlePlayerConfirmed: PROBE_CONFIG.singlePlayerConfirmed === true, externalLoadEvents: true,
+        disableSettings: (army, armyId, reason) => settingsUI.disableState(army, armyId, reason),
+        clearSettings: () => settingsUI.clearStates(), restoreSettings: value => settingsUI.restoreState(value) });
+      combatFactoryUnconfirmed = false;
+      saveBridge = createNativeSaveBridge(mod.base, { freeze: () => combatRuntime.freeze(),
+        emit: event => { combatRuntime.onSaveEvent(event); send(event); }, sessionPrefix: 'regional-combat-save/' + Process.id + '/' + Date.now() });
+      saveBridge.start();
+    }
     Interceptor.replace(updateAddress, updateReplacement); updateReplaced = true;
     if (settingsEnabled) { Interceptor.replace(managerAddress, managerReplacement); managerReplaced = true; }
     installationReady = true;
     return true;
   } catch (e) {
     installationError = String(e);
+    if (typeof saveBridge !== 'undefined' && saveBridge) saveBridge.dispose().catch(disposeError => error('save-bridge-rollback', disposeError));
     let rollbackError = null;
     try { finishDispose({ installationRollback: true }); }
     catch (rollback) { rollbackError = String(rollback); }
@@ -384,7 +455,7 @@ function install() {
   }
 }
 if (install()) emit('ready', Object.assign({ module: mod.path, base: mod.base.toString(), enabled: false,
-  settings: settingsEnabled, panelCloseSupported: settingsEnabled,
+  settings: settingsEnabled, combat: combatEnabled, panelCloseSupported: settingsEnabled,
   ordersPermitted: false,
-  note: settingsEnabled ? 'Settings mode owns army update and manager update; closing the panel cancels drafts/restores preview. No army orders.' :
+  note: combatEnabled ? 'Shared settings/combat runtime installed; automatic decisions require current configuration, snapshot and native order eligibility.' : settingsEnabled ? 'Settings mode owns army update and manager update; closing the panel cancels drafts/restores preview. No army orders.' :
     'Select one army so UI updates drain RPC queue. Radius is metadata; provinceIds is the actual set.' }, scope()));

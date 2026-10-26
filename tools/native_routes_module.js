@@ -6,24 +6,43 @@
  * world/day/army/context and covering every decision target plus return center in queried_goals.
  * complete=false deliberately prevents unqueried goals being classified as unreachable.
  */
-function createNativeRoutesModule(module) {
+function createNativeRoutesModule(module, config) {
   'use strict';
+  const queryReadableRange = typeof createNativeMemoryQuery === 'function' ? createNativeMemoryQuery() : address => Process.findRangeByAddress(address);
+  config = config || {};
   const path = module.path.replace(/\\/g, '/').toLowerCase();
-  if (Process.arch !== 'x64' || !path.includes('/work/game-stage/') || !path.endsWith('/eu4.exe'))
+  const verifiedPath = typeof config.verifiedModulePath === 'string' ? config.verifiedModulePath.replace(/\\/g, '/').toLowerCase() : null;
+  if (Process.arch !== 'x64' || (!path.includes('/work/game-stage/') && path !== verifiedPath) || !path.endsWith('/eu4.exe'))
     throw Error('Native routes require the verified staged x64 module');
   const at = n => module.base.add(n), MAX_GOALS = 256, MAX_PROVINCES = 50000, MAX_MS = 5000;
   const fail = text => { throw Error(text); };
   let busy = false, poisoned = false, readSequence = 0;
+  const MAX_READABLE_SPANS = 256;
+  let readableSpans = null, readMetrics = null;
+  const clearReadableSpans = () => { if (readableSpans) readableSpans.length = 0; };
+  const metrics = () => readMetrics ? { ...readMetrics } : null;
   const ownedOutputHeaders = new Set();
   function readable(p, size) {
     if (p.isNull()) fail('Null memory span');
     const end = p.add(size); let cursor = p;
     if (end.compare(p) < 0) fail('Memory span overflow');
     while (cursor.compare(end) < 0) {
-      const r = Process.findRangeByAddress(cursor);
+      if (readMetrics) readMetrics.spanChecks++;
+      const cached = readableSpans && readableSpans.find(span => cursor.compare(span.base) >= 0 && cursor.compare(span.end) < 0);
+      if (cached) {
+        readMetrics.cacheHits++;
+        cursor = cached.end.compare(end) < 0 ? cached.end : end;
+        continue;
+      }
+      if (readMetrics) readMetrics.rangeQueries++;
+      const r = queryReadableRange(cursor);
       if (!r || !r.protection.includes('r')) fail('Unreadable memory span');
       const limit = r.base.add(r.size);
-      if (limit.compare(cursor) <= 0) fail('Invalid memory region');
+      if (r.base.compare(cursor) > 0 || limit.compare(cursor) <= 0) fail('Invalid memory region');
+      if (readableSpans && readableSpans.length < MAX_READABLE_SPANS) {
+        readableSpans.push({ base: r.base, end: limit });
+        readMetrics.peakCachedSpans = Math.max(readMetrics.peakCachedSpans, readableSpans.length);
+      }
       cursor = limit.compare(end) < 0 ? limit : end;
     }
   }
@@ -89,18 +108,20 @@ function createNativeRoutesModule(module) {
         [0x202, 0x203, 0x204, 0x207, 0x210].map(n => army.add(n).readU8()), armyPath.signature,
         map.toString(), first.toString(), end.toString()]) };
   }
-  function readRoutes(input) {
+  function readRoutes(input, consume) {
     let queryDiagnostic = null, rejectionCount = 0;
     const rejections = [];
     const bad = reason => ({ routes_complete: false, exact_routes: null, orders_permitted: false, reason, poisoned,
-      query_diagnostic: queryDiagnostic, rejections, rejection_count: rejectionCount });
+      query_diagnostic: queryDiagnostic, rejections, rejection_count: rejectionCount, read_metrics: metrics() });
     if (busy || poisoned) return bad(poisoned ? 'Reader quarantined after unsafe cleanup' : 'Reentrant route read');
     busy = true; const started = Date.now();
+    readableSpans = []; readMetrics = { spanChecks: 0, rangeQueries: 0, cacheHits: 0, peakCachedSpans: 0 };
     try {
       if (!input || !Number.isSafeInteger(input.uiThreadId) || input.uiThreadId <= 0 || Process.getCurrentThreadId() !== input.uiThreadId)
         fail('Not on the verified UI thread');
       if (!Array.isArray(input.goals) || input.goals.length > MAX_GOALS || input.goals.some(x => !Number.isSafeInteger(x) || x <= 0 || x > 0x7fffffff))
         fail('Expected at most256 positive province IDs');
+      if (consume !== undefined && (typeof consume !== 'function' || input.goals.length !== 1)) fail('Private submission requires one goal and synchronous callback');
       if (typeof input.armyId !== 'string' || !/^(?:0x[0-9a-f]+|[0-9]+)$/i.test(input.armyId)) fail('Army ID must be an exact uint64 string');
       const hexId = /^0x/i.test(input.armyId);
       const digits = input.armyId.replace(/^0x/i, '').replace(/^0+/, '') || '0';
@@ -137,8 +158,11 @@ function createNativeRoutesModule(module) {
         const list = Memory.alloc(0x18); ownedOutputHeaders.add(list.toString()); list.writeByteArray(new Array(0x18).fill(0));
         queryDiagnostic = { goal: id, origin: initial.originId, policy_rva: 0x1c3af98, options_09: 0,
           options_40: 0, cleanup_confirmed: false };
+        let consumed = false, consumedResult;
         try {
-          const ok = query(policy, army, initial.origin, provinces.get(id), list, opts, 0, ptr(0)) !== 0;
+          let ok;
+          try { ok = query(policy, army, initial.origin, provinces.get(id), list, opts, 0, ptr(0)) !== 0; }
+          finally { clearReadableSpans(); }
           const route = listView(list, originalNodes);
           Object.assign(queryDiagnostic, { native_success: ok, path_length: route.ids.length, list_flags: list.add(0x14).readU8() });
           if (ok && (id === initial.originId ? route.ids.length !== 0 : !route.ids.length || route.ids.at(-1) !== id || route.ids[0] === initial.originId))
@@ -172,6 +196,18 @@ function createNativeRoutesModule(module) {
           }
           results.push({ province: id, reachable: ok && !disallowed, steps: ok && !disallowed ? route.ids.length : null,
             ...(disallowed ? { reason: disallowed.reason, native_reachable: true } : {}) });
+          if (consume && ok && !disallowed) {
+            unchanged();
+            if (list.add(0x14).readU8() !== 0 || route.nodes.some(node => node.add(0x18).readU8() !== 0))
+              fail('Temporary route has pending mutation/deletion');
+            // The pointer never leaves this synchronous callback. Submission
+            // copies it; this helper retains ownership and frees only proven
+            // temporary nodes after the callback, excluding the installed path.
+            try { consumedResult = consume({ list, ids: route.ids.slice(), origin: initial.originId, destination: id }); }
+            finally { clearReadableSpans(); }
+            if (consumedResult && typeof consumedResult.then === 'function') fail('Asynchronous route consumer forbidden');
+            consumed = true;
+          }
         } finally {
           try {
             const protectedNodes = new Set(originalNodes);
@@ -181,12 +217,14 @@ function createNativeRoutesModule(module) {
           } catch (e) { poisoned = true; throw Error('Unsafe output cleanup: ' + String(e)); }
           finally { ownedOutputHeaders.delete(list.toString()); }
         }
+        if (consumed) return { routes_complete: true, consumed: true, result: consumedResult,
+          query_diagnostic: queryDiagnostic, poisoned, read_metrics: metrics() };
         unchanged();
       }
       unchanged();
       return { routes_complete: true, orders_permitted: false, world: initial.world.toString(), day: initial.day,
         armyId: initial.armyId, origin: initial.originId, queried_goals: goals, unreachable, results, rejections, rejection_count: rejectionCount,
-        unchangedPath: true, exact_routes: { complete: false,
+        unchangedPath: true, read_metrics: metrics(), exact_routes: { complete: false,
           path_context: JSON.stringify(['native-0x96c520', initial.world.toString(), initial.day, initial.armyId, initial.originId,
             army.add(0xf0).readPointer().toString(), army.add(0xf8).readPointer().toString(), ++readSequence]), steps },
         evidence: { completeness: 'requested-goals-only; host must bind snapshot_id and certify goal coverage',
@@ -194,7 +232,9 @@ function createNativeRoutesModule(module) {
           options: 'D5D680 replace-from-current: +08=1,+09=0,+0C=-1,+14=0x2d2d2d,+40=0; other fields zero',
           distance: 'native-weighted-route-hop-count; not shortest-hop distance', source: 'native-0x96c520' } };
     } catch (e) { return bad(String(e)); }
-    finally { busy = false; ownedOutputHeaders.clear(); }
+    finally { busy = false; ownedOutputHeaders.clear(); clearReadableSpans(); readableSpans = null; readMetrics = null; }
   }
-  return Object.freeze({ readRoutes, status: () => ({ busy, poisoned, maxGoals: MAX_GOALS }) });
+  return Object.freeze({ readRoutes: input => readRoutes(input),
+    withRoute: (input, consume) => readRoutes(input, consume),
+    status: () => ({ busy, poisoned, maxGoals: MAX_GOALS, cachedReadableSpans: readableSpans ? readableSpans.length : 0, maxReadableSpans: MAX_READABLE_SPANS }) });
 }

@@ -97,7 +97,7 @@ function fixture() {
   const reader = context.createTargetReader(base);
   const input = { army, uiThreadId: 7, sessionId: 'load-1', fow: { ...fow }, getFowState: () => fow };
   state.reads.length = 0;
-  return { state, reader, input, fow, set, base, world, units, nodes, provinces, countryObjects,
+  return { state, reader, input, fow, set, base, world, units, nodes, provinces, countryObjects, forbidden,
     run: () => reader.read(input) };
 }
 
@@ -166,4 +166,41 @@ function clean(x) { return JSON.parse(JSON.stringify(x)); }
   assert.ok(out.enemies.some(e => e.key.id === '0x800000036'));
   assert.equal(out.provinces.find(p => p.id === 6).occupied_by_hostile, true);
 }
-console.log('native_targets: 13 synthetic visibility/hostility/lifecycle checks passed');
+function scope(f, ids) {
+  f.input.scope = { ids, world:f.fow.world, day:f.fow.day, player:BigInt(f.fow.player).toString(),
+    armyId:f.units[1].add(0x20).readU64().toString(), origin:1,
+    provinces:[1,2,3,4,5,6,7,9].map(id=>({id,owned_by_player:[1,4,5,6,9].includes(id)})) };
+}
+{
+  const f=fixture();scope(f,[1,2]);
+  for(const id of [3,4,5,6,7,9]) for(const offset of [0x28,0x350,0x470,0x958]) f.forbidden.add(f.provinces[id].add(offset).n);
+  const out=f.run();assert.equal(out.targets_complete,true,out.reason);
+  assert.deepEqual(clean(out.scope_ids),[1,2]);assert.equal(out.count.scopeProvinceCount,2);
+  assert.deepEqual(clean(out.enemies).map(e=>e.key.id),['0x200000036']);
+  assert.equal(out.provinces.length,8);assert(out.provinces.every(p=>p.occupied_by_hostile===false));
+}
+{
+  const f=fixture();scope(f,[4,6]);const out=f.run();assert.equal(out.targets_complete,true,out.reason);
+  assert.deepEqual(clean(out.provinces).filter(p=>p.occupied_by_hostile).map(p=>p.id),[4,6]);
+  assert.deepEqual(clean(out.enemies).map(e=>e.key.id),['0x800000036']);
+  assert.equal(out.provinces.find(p=>p.id===1).owned_by_player,true,'origin metadata remains available outside scan');
+}
+{
+  const f=fixture();scope(f,[3]);const out=f.run();assert.equal(out.targets_complete,true,out.reason);
+  assert.deepEqual(clean(out.enemies),[]);assert.equal(out.count.visibleUnitNodes,0);
+}
+for(const mutate of [s=>s.ids=[],s=>s.ids=[1,1],s=>s.day--,s=>s.player='1',
+  s=>s.provinces=s.provinces.filter(p=>p.id!==1),s=>s.provinces[0].owned_by_player=false]) {
+  const f=fixture();scope(f,[1,2]);mutate(f.input.scope);const out=f.run();
+  assert.equal(out.targets_complete,false);assert.deepEqual(clean(out.enemies),[]);assert.deepEqual(clean(out.provinces),[]);
+}
+{
+  const f=fixture();scope(f,[1,2]);assert.equal(f.run().enemies.length,1);
+  scope(f,[1]);f.forbidden.add(f.provinces[2].add(0x350).n);
+  const out=f.run();assert.equal(out.targets_complete,true,out.reason);assert.deepEqual(clean(out.enemies),[],'no retained enemy outside current geographic scope');
+}
+{
+  const f=fixture();scope(f,[8]);f.input.scope.provinces.push({id:8,owned_by_player:false});
+  assert.match(f.run().reason,/inadmissible land/);
+}
+console.log('native_targets: 24 synthetic visibility/hostility/lifecycle/scope checks passed');

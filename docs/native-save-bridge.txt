@@ -1,0 +1,234 @@
+Native save bridge and runtime sidecars
+======================================
+
+Files: tools/native_save_bridge.js, tools/runtime_state_store.py.
+Target: unrestricted EU4 SHA256 97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e.
+This bridge adds proof beyond the earlier passive save observer. It has not yet
+been exercised in a live game; the parent integration must perform that check.
+
+Native API
+----------
+createNativeSaveBridge(base, {sessionPrefix, freeze(context), emit(event)})
+returns {start(), status(), dispose()}.
+
+There is no auto-install, shared UI pump, pin, RPC, filesystem write or native
+movement call. The owner pins before start and awaits dispose before unpinning.
+The owner can expose dispose/status through RPC; status.safeToUnload is true only
+when all listeners are detached and all observed native invocations have returned.
+A partial installation initiates cleanup; a failed detach retains the remaining
+listeners for another dispose attempt. Session ID rotates on every load entry.
+
+freeze is called synchronously at dispatcher entry, with save_id/session_id/
+world/day/thread_id. Return a JSON object:
+  {version:1, armies:[{army_id:"decimal uint64",generation:"decimal uint64",
+                     enabled:true,center:159,radius:5}]}
+Only committed settings belong in that list. The bridge immediately deep-copies
+it, so later runtime changes cannot mutate a pending save's configuration.
+
+Events: save-start, save-completed, save-rejected, load-start, load-path,
+load-success, load-failed, bridge-error. Native callbacks do not expose a promise.
+The bridge creates separate Windows success/failure events for save-completed
+and load-path, includes their names and deadline in event.binding, then waits
+with WaitForMultipleObjects for at most 5000 ms (bindingTimeoutMs permits 100-
+10000 ms). The host's Frida on_message callback performs the disk operation and
+calls acknowledge_event(event, success) in finally. That helper uses native
+OpenEventW/SetEvent; it never calls synchronous Frida RPC. All native event
+handles close after the wait, including timeout and host failure. A plain async
+send without this handshake could bind a later overwrite of the same slot.
+Do not replace the bounded OS wait with recv().wait(), which has no timeout.
+
+Host outline:
+  success = False
+  try:
+      if event["event"] == "save-completed": store.commit_candidate(event)
+      else: bindings[event["save_id"]] = store.begin_load(
+          event["absolute_path"], native_binding=event["binding"])
+      success = True
+  finally: acknowledge_event(event, success)
+
+On load-failed, load-success or bridge-error, release the corresponding load
+binding. On load-success first perform strict restore and current-runtime-session
+validation, then close. If success acknowledgement returns False, also close
+any newly-created load binding immediately; the native wait has already ended.
+
+save-completed includes snapshot, exact absolute_path, virtual_path, world, day,
+writer_close_verified=true, final_move_verified=true, configuration_frozen=true.
+These are emitted only after same-thread nested dispatch/local-save/final-move
+correlation, matching request pointer, exactly one local branch and final move,
+writer close result 1, absolute move result 0, final helper AL 1, local+dispatcher
+result 0, same session/world/day/thread, and an unchanged daily update flag
+(either0 or1) at entry/return. This does not authorize movement commands during
+a daily update. The ordinary order eligibility guard remains independent.
+
+Fresh static evidence from the approved frozen binary
+---------------------------------------------------
+The earlier pseudocode established both local writer close operations but had
+not observed their return. Capstone disassembly now identifies:
+ normal call5c6c4c -> PHYSFS_close19f66c0, return5c6c51;
+ ironman call5c820a -> same close, return5c820f.
+The close function returns EAX=1 at19f674c only on its successful branch; failure
+branches19f66fb and19f673a return0. Only these two save-writer callers qualify.
+Other close invocations are ignored without reading their file handles.
+
+The final move helper1715bb0 resolves source/destination via PHYSFS and Windows
+UTF16 full paths. Its call171614a ->1a5ed40(return171614f) receives RCX=absolute
+source, RDX=absolute destination. This is corroborated by pseudocode3 lines1027-
+1033 and disassembly. Observe only when nested inside the known final helper
+caller5c788d(normal) or5c88f4(ironman); backup moves do not qualify.
+
+The load wrapper5cdc60 takes RCX=reader. The loaded filename comes from
+reader[0]+18 as an MSVC string (size+28, capacity+30 relative to file object).
+5cf740 reads this exact path after parsing, extracts basename, splits directories,
+and assigns world+2430/+2450. PHYSFS_getRealDir19f7530(path) supplies the mounted
+root; its return is combined with the virtual path. It is a read-only native
+lookup, invoked only on the known load thread. Buffer/string lengths are bounded.
+Prefix checks cover all hooked native functions plus the lookup helper.
+
+Load binding limitation
+-----------------------
+load-start invalidates current automation before dereferencing any reader data.
+load-path supplies the recovered absolute filename before wrapper execution.
+load-success requires the original success pointer, byte1, current world and
+stable day. It explicitly sets loaded_bytes_digest_verified=false: the reader
+object already exists at wrapper entry, and it has not yet been proven whether
+it buffered compressed bytes beforehand. A host lock/hash at load-path protects
+subsequent disk content but does not alone prove the existing reader's buffered
+bytes equal that file. Do not describe this as fully closed load-content proof.
+Any runtime restore must also check current-session ID, native army identities,
+ownership, center validity and current snapshot completeness. Failure disables
+restoration; no guessed slot or date-only matching is supported.
+
+Python API
+----------
+RuntimeStateStore(directory=None) defaults to Windows SHGetKnownFolderPath
+FOLDERID_Documents / Paradox Interactive / Europa Universalis IV / regional-combat.
+Construction does not create a directory.
+
+commit_candidate(event): checks qualified native flags, strict snapshot schema,
+exact decimal uint64 IDs, unique army IDs, booleans and bounds. Opens the exact
+absolute .eu4 with GENERIC_READ and FILE_SHARE_READ only, computes full SHA256
+while the handle forbids writes/deletes, atomically writes a sidecar via same-
+directory temp file + flush/fsync + replace. Never writes native save bytes.
+
+begin_load(absolute_path, native_binding=event["binding"]) -> LoadBinding: locks and hashes the file.
+restore_load(binding, day=...) -> snapshot or None when absent; invalid content
+raises StateBindingError. Caller owns event/session correlation.
+binding.close() releases the handle; always call in a finally block, including
+load failure, superseding load, shutdown or sidecar error. Do not retain the
+handle after restoration, because it intentionally prevents later saves.
+
+Sidecar names include SHA256 of normalized absolute slot plus full content hash.
+They contain schema, identity{absolute_path,sha256,size}, day, session_id, save_id,
+and frozen snapshot. Different paths do not restore each other's configuration.
+Wrong content, wrong day, duplicate JSON keys, unknown fields, closed binding,
+invalid numeric types, duplicate IDs and oversized data reject restoration.
+This runtime format is separate from the earlier C++ StateStore unit-test format.
+
+Validation
+----------
+node --check tools/native_save_bridge.js
+node tests/test_native_save_bridge.cjs
+python tests/test_runtime_state_store.py
+
+Bridge tests cover immutable freeze, normal/ironman qualified completion, close
+failure, move failure, AL failure, serialization failure, day changes, missing
+local branch, reader path recovery, failed load, in-flight cleanup and retry.
+Python tests (11) cover real Windows file locks, KnownFolder lookup, exact round
+trip, missing/changed content, distinct slots, wrong date, malformed proof/schema,
+JSON duplicate keys and unchanged native file bytes. No live attach in this task.
+
+Bounded IPC validation used a harmless Python child process with Frida 17.24.3.
+Native named-event waits returned success immediately when the host signaled,
+and timeout258 in ~0.297s for a 300ms unacknowledged wait, then success again.
+Cooperative NativeFunction(Sleep) plus JS polling was separately tested and did
+not service recv callbacks while the synchronous RPC ran; it is not used.
+No EU4 process was attached for these IPC tests.
+
+Synchronous autosave support
+---------------------------
+The dispatcher5cbde0 synchronously sets the native scheduling pause bit, calls
+normal5c6500 or ironman5c7ac0, then restores that bit and returns. Both local
+branches serialize, close and rename before return. A save initiated inside the
+daily update need not leave that enclosing callback to complete; dailyUpdating1
+is therefore not, by itself, evidence of concurrent or partial serialization.
+The bridge now allows entry flag0 or1 but requires the identical flag, world,
+date, thread and session at return. Immutable task configuration is captured at
+entry, not from a later frame. Unknown flag values, flag transitions or date
+transitions reject the sidecar. Tests cover stable1, changed1->0, changed0->1,
+and invalid2. Actual autosave runtime coverage still requires a live test.
+
+Rechecked entire absolute-move wrapper1a5ed40: it calls imported MoveFileExW
+(flags2) at1a5ed4a, tests BOOL at1a5ed50, returns EAX0 via1a5ed66 on success;
+failure maps GetLastError then sets EAX=-1 at1a5ed61. Testing wrapper result0
+is correct; this wrapper does not expose MoveFileExW's BOOL return unchanged.
+
+Startup ironman save before task restoration
+-------------------------------------------
+Live combat-live-07 demonstrated a native ironman save after load-success but
+before the queued combatrestore RPC. Its frozen runtime configuration was empty,
+and the resulting native file was byte-identical to the just-loaded file. A
+normal sidecar write would overwrite authenticated saved task settings with the
+not-yet-restored runtime's empty list.
+
+PendingRestoreGuard now preserves the authenticated loaded sidecar during that
+short interval. It is established only from a successful load's still-locked
+file identity and a schema-validated sidecar. On an empty-config startup save,
+commit_candidate verifies exact absolute path, full SHA256, size, day and bridge
+session against this pending load, then verifies the original sidecar snapshot
+is still unchanged. It returns the existing sidecar without modifying it. The
+host logs sidecar-preserved, not sidecar-saved. It does not pretend that empty
+native configuration contains the loaded settings and does not copy settings
+to a different native file.
+
+Changed bytes, different slot, day or session reject preservation and writing
+while pending. Missing/altered authenticated sidecar also rejects. Pending state
+clears on new load, load failure, completed post-restore handling, user task config
+or disable, native session invalidation, and after60seconds. The queued restore
+checks this guard both before and after combatstate RPC, preventing a late restore
+from overwriting a newer user decision or a newer load. Once restored, subsequent
+saves write the actual frozen native configuration normally.
+
+Validation:18 runtime_state_store tests now pass, including exact startup empty
+preservation, changed slot/content/session/date rejection, expiry, invalidation,
+sidecar tampering rejection and normal post-restoration changes. Host compilation
+also passes. The guard does not reconstruct an already-overwritten sidecar from
+an unrelated current runtime; recovery of such a test artifact requires separate
+previously authenticated evidence.
+
+Changed-content startup saves: deferred explicit binding
+------------------------------------------------------
+Live combat-live-10 also produced a startup ironman save with a different SHA256
+before native task restoration. Such a save now records a StartupSaveReceipt
+under the bounded save-completed handshake: exact absolute path, full content
+hash/size, native save invocation, bridge session, day and authenticated source
+load. No sidecar is written at this stage, and the original source sidecar stays.
+A different path, date or bridge session still rejects the receipt.
+
+Before issuing combatrestore the host marks the expected native session. Its
+combat-restored event must be observed and the RPC result must report that same
+session, the same game day, consistent count and configurations matching a subset
+of the authenticated loaded tasks (armies absent from the fresh own roster may
+be omitted). The host then reopens the observed startup file with the Windows
+read lock, requires its bytes/identity still match the receipt, and verifies the
+source sidecar remains unchanged. Only then does it atomically write a sidecar
+for that startup file's exact hash. It logs sidecar-restored-startup-save.
+
+The sidecar has an optional strict provenance object, kind
+validated-startup-restore, recording source_identity, source_load_id, source_day,
+source_session_id and native_restore_session. This is explicitly a task-state
+binding after successful native roster restoration, not a claim that the empty
+startup native freeze contained those settings. Existing sidecars without this
+field remain readable; malformed provenance is rejected.
+
+Any intervening save-start drops the old receipt. Saves after native restoration
+use their own authoritative frozen configuration. User changes, newer loads,
+session invalidation, load failure or expiration cancel deferred binding. The
+current guard is rechecked before hashing, after hashing and immediately before
+atomic replacement; changed file bytes reject the commit. Deferred binding never
+modifies game-save bytes or deletes the authenticated source sidecar.
+
+Validation now totals23 state-store tests. Added cases cover changed-hash startup
+binding and subsequent reload, provenance validation, wrong native restoration
+day/session/config/count, missing restore event, intervening save/user changes,
+and another file write before post-restore commit. Host and state-store Python
+compilation pass. Actual parent-run live verification remains separate evidence.

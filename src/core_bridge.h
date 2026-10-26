@@ -113,6 +113,11 @@ RC_API RcResult rc_preview_from(RcHandle handle, const RcWorld* world,
                                uint32_t* buffer, uint32_t capacity, uint32_t* needed);
 RC_API RcResult rc_event(RcHandle handle, uint32_t event, RcDecision* output);
 RC_API RcResult rc_configuration(RcHandle handle, RcConfiguration* output);
+/* Bind a host-verified configuration to a fresh session snapshot. The host must
+ * prove the same army/session UI origin, or exact save identity for disk restore.
+ * Replaces transient decisions; do not call this for ordinary radius changes. */
+RC_API RcResult rc_bind_configuration(RcHandle handle, const RcWorld* world,
+                                      const RcConfiguration* configuration);
 
 #ifdef __cplusplus
 }

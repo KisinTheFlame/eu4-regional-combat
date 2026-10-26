@@ -10,7 +10,8 @@ function createSettingsUI(module, onEvent) {
 'use strict';
 if (typeof onEvent !== 'function') throw Error('Settings onEvent must be a function');
 const path = module.path.replace(/\\/g, '/').toLowerCase();
-if (Process.arch !== 'x64' || !path.includes('/work/game-stage/') || !path.endsWith('/eu4.exe')) {
+const configuredPath = typeof PROBE_CONFIG !== 'undefined' && typeof PROBE_CONFIG.path === 'string' ? PROBE_CONFIG.path.replace(/\\/g, '/').toLowerCase() : null;
+if (Process.arch !== 'x64' || (!path.includes('/work/game-stage/') && path !== configuredPath) || !path.endsWith('/eu4.exe')) {
   throw Error('Settings UI requires the verified staged EU4 module');
 }
 const game = module, at = rva => game.base.add(rva);
@@ -39,7 +40,8 @@ for (const [name, signature] of Object.entries(signatures)) {
 }
 const eventErrors = [];
 function emit(event, data = {}) {
-  try { onEvent(Object.assign({ source: 'rc-settings', event, prototypeOnly: true }, data)); }
+  try { onEvent(Object.assign({ source: 'rc-settings', event,
+    prototypeOnly: !(typeof PROBE_CONFIG !== 'undefined' && PROBE_CONFIG.combat === true) }, data)); }
   catch (error) {
     // A host event handler must not interrupt native unsubscribe/teardown.
     eventErrors.push({ event, message: String(error) });
@@ -304,6 +306,18 @@ function status() {
     states: Array.from(states.entries()), errors: Array.from(failures), eventErrors: eventErrors.slice() };
 }
 const api = Object.freeze({
+  disableState(army, armyId, reason) {
+    const key = army + ':' + uint64(armyId).toString(16), value = states.get(key);
+    if (value) value.enabled = false;
+    // No native calls here: lifecycle/manual hooks may invoke this method.
+    for (const owner of panels.values()) if (owner.draft && owner.draft.key === key) owner.draft = null;
+    return { disabled: !!value, reason };
+  },
+  clearStates() { states.clear(); for (const owner of panels.values()) { owner.draft = null; owner.queue.length = 0; } },
+  restoreState(value) {
+    const key = value.army + ':' + uint64(value.armyId).toString(16);
+    states.set(key, { enabled: value.enabled, radius: value.radius, centerProvinceId: value.centerProvinceId });
+  },
   update(panel) {
     if (stopped) return { stopped, safeToUnload: true };
     const thread = Process.getCurrentThreadId();

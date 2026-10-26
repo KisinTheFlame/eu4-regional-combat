@@ -160,6 +160,19 @@ RcResult rc_ack(RcHandle handle, uint64_t sequence, uint32_t outcome) {
             ? RC_OK : RC_REJECTED;
     });
 }
+RcResult rc_bind_configuration(RcHandle handle, const RcWorld* input, const RcConfiguration* saved) {
+    return boundary([&]() -> RcResult {
+        if (const auto r = header(saved); r != RC_OK) return r;
+        if (saved->enabled > 1 || saved->radius < 0 || saved->radius > 1000000 ||
+            (saved->enabled && !saved->center)) return RC_INVALID_ARGUMENT;
+        auto* c = lookup(handle); if (!c) return RC_INVALID_HANDLE;
+        WorldSnapshot w;
+        if (const auto r = world_for(*c, input, w); r != RC_OK) return r;
+        Configuration config{{saved->army.id, saved->army.generation}, saved->center,
+                             saved->radius, saved->enabled != 0};
+        return c->restore(config, w, true) ? RC_OK : RC_REJECTED;
+    });
+}
 RcResult rc_settings(RcHandle handle, uint32_t operation, int32_t radius) {
     return boundary([&]() -> RcResult {
         auto* c = lookup(handle); if (!c) return RC_INVALID_HANDLE;
