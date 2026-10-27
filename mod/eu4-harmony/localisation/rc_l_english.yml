@@ -1,0 +1,9 @@
+l_english:
+ # Keys the UI fragments name
+ RC_BUTTON:0 "Zone"
+ RC_APPLY:0 "Apply"
+ RC_CANCEL:0 "Cancel"
+ # Texts the extension sets at runtime
+ RC_TITLE:0 "Regional Combat"
+ RC_RADIUS:0 "Radius $RADIUS$"
+ RC_TOOLTIP:0 "§YRegional Combat§!\nLeft click: turn regional combat on or off.\nRight click: set the radius and preview the range.\nThe place where it was turned on stays the center: the army pursues visible enemies in range and retakes the country's lost provinces, and returns to the center when there is no target.\nThe range is measured by geographic distance between provinces; marching still follows access and fort rules.\nThe radius changes by 1, by 5 with Shift and by 10 with Ctrl.\nApply saves the settings, Cancel discards the changes. A manual order or a lost battle turns the task off."

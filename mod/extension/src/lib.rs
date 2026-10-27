@@ -6,8 +6,10 @@
 //! enemy in range, recover an own province under hostile occupation, or return
 //! to the center. Right-click opens the radius editor with a map preview.
 //! A manual order or a lost battle turns the task off.
+//!
+//! Texts are in `../eu4-harmony/localisation/`; EU4 Harmony shows them in the
+//! player's language.
 pub mod core;
-pub mod localization;
 pub mod world;
 
 use crate::core::Core;
@@ -83,7 +85,6 @@ struct Draft {
 type Preview = Option<(ArmyId, ProvinceId, u32)>;
 
 pub struct RegionalCombat {
-    text: localization::Source,
     tasks: BTreeMap<ArmyId, Task>,
     generation: u64,
     session: u64,
@@ -99,7 +100,6 @@ pub struct RegionalCombat {
 impl Default for RegionalCombat {
     fn default() -> Self {
         Self {
-            text: localization::source(),
             tasks: BTreeMap::new(),
             generation: 0,
             session: 0,
@@ -209,8 +209,10 @@ impl RegionalCombat {
             let _ = game.set_visible(name, open);
         }
         if let Some(d) = self.draft {
-            let _ = game.set_text("settings_title", &self.text.title);
-            let _ = game.set_text("settings_radius", &format!("{}{}", self.text.radius_prefix, d.radius));
+            let title = game.text("RC_TITLE");
+            let radius = game.text_with("RC_RADIUS", &[("RADIUS", &d.radius.to_string())]);
+            let _ = game.set_text("settings_title", &title);
+            let _ = game.set_text("settings_radius", &radius);
             let _ = game.set_enabled("settings_minus", d.radius > 0);
             let _ = game.set_enabled("settings_plus", d.radius < MAX_RADIUS);
         }
@@ -363,7 +365,8 @@ impl Extension for RegionalCombat {
         self.painted = None;
         self.preview_retry = None;
         self.session = game.session().map(|s| s.id).unwrap_or(0);
-        let _ = game.set_tooltip("toggle", &localization::tooltip(&self.text));
+        let tooltip = game.text("RC_TOOLTIP");
+        let _ = game.set_tooltip("toggle", &tooltip);
         let saved: Saved = match game.save_data() {
             Ok(Some(s)) => s,
             Ok(None) => Saved::default(),
@@ -438,8 +441,12 @@ mod tests {
     const ME: CountryId = CountryId(0x0100_0001_0053_4143);
     const ARMY: ArmyId = ArmyId(42);
 
+    /// The mod folder, which holds `eu4-harmony/localisation/`.
+    const MOD_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+
     fn fake() -> FakeGame {
         let mut f = FakeGame::new();
+        f.load_localisation(MOD_DIR, "simp_chinese").unwrap();
         f.session = Session { id: 1, date: 100, paused: false, visibility_current: true, player: ME };
         f.provinces = (0..5).map(|id| Province { id, land: id > 0, visible: true, owner: Some(ME), controller: Some(ME), ..Default::default() }).collect();
         for (a, b) in [(1, 2), (2, 3), (3, 4)] {
@@ -545,5 +552,23 @@ mod tests {
         assert_eq!(adjust_radius(5, Click::default(), true), 6);
         assert_eq!(adjust_radius(5, Click { shift: true, ..Default::default() }, false), 0);
         assert_eq!(adjust_radius(5, Click { ctrl: true, shift: true, ..Default::default() }, true), 15);
+    }
+
+    #[test]
+    fn every_text_exists_in_both_languages() {
+        let toggle = include_str!("../../eu4-harmony/ui/toggle.gui");
+        let settings = include_str!("../../eu4-harmony/ui/settings.gui");
+        assert!(toggle.contains("buttonText = \"RC_BUTTON\""));
+        assert!(settings.contains("buttonText = \"RC_APPLY\"") && settings.contains("buttonText = \"RC_CANCEL\""));
+        for (language, title) in [("simp_chinese", "§Y区域战斗§!\n"), ("english", "§YRegional Combat§!\n")] {
+            let mut f = FakeGame::new();
+            f.load_localisation(MOD_DIR, language).unwrap();
+            for key in ["RC_BUTTON", "RC_APPLY", "RC_CANCEL", "RC_TITLE", "RC_RADIUS", "RC_TOOLTIP"] {
+                assert!(f.texts.contains_key(key), "{language} has no {key}");
+            }
+            RegionalCombat::default().on_session(&mut f.game());
+            let tooltip = f.element("toggle").tooltip.unwrap();
+            assert!(tooltip.starts_with(title) && tooltip.contains("Shift") && tooltip.contains("Ctrl"), "{tooltip}");
+        }
     }
 }
