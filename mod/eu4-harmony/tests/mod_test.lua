@@ -90,6 +90,22 @@ test("a task attacks a visible enemy in range, once a day", function()
   assert(#mod:errors() == 0, mod:errors()[1])
 end)
 
+test("a neighbor the army may not step to stays out of the range, and the task still decides", function()
+  local mod = open()
+  mod:world(castile())
+  mod:answer("time.get", { paused = false, speed = 2 })
+  -- No military access to Murcia, two steps out.
+  mod:answer("army.can_step", function(request) return request.to ~= 3 end)
+  mod:session(nil)
+  mod:frame()
+  mod:button("toggle")
+  mod:frame()
+  local log = table.concat(mod:log(), "\n")
+  assert(#mod:errors() == 0, mod:errors()[1])
+  assert(not log:find("refused", 1, true), log)
+  assert(log:find("day %d+: waiting") or log:find("day %d+: returning"), log)
+end)
+
 test("the tooltip says how in both languages", function()
   for language, title in pairs({ simp_chinese = "§Y区域战斗§!\n", english = "§YRegional Combat§!\n" }) do
     local mod = opened(language)

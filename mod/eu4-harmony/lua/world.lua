@@ -128,6 +128,12 @@ function M.snapshot(game, session_id, snapshot_id, task, current_target)
   local edges, members = M.range(game, day, task.army, me.province, task.center, task.radius)
   local wanted = { [me.province] = true, [task.center] = true }
   for id in pairs(members) do wanted[id] = true end
+  -- The edges reach provinces near the range the army may not step to; the
+  -- core checks each of them is in the snapshot.
+  for id, list in pairs(edges) do
+    wanted[id] = true
+    for _, n in ipairs(list) do wanted[n] = true end
+  end
   if #me.route > 0 then wanted[me.route[#me.route]] = true end
   if current_target then wanted[current_target] = true end
   local provinces = M.provinces(game, day, wanted)
