@@ -5,13 +5,13 @@
 -- tries again a little later.
 local M = {}
 
--- Neighbors never change in a session; the province list and the range
--- edges are kept for one game day.
-local neighbors_of, provinces_of_day, day_of_provinces, edges_cache = {}, nil, nil, {}
+-- Provinces and ranges are kept for one game day: what a day asked for
+-- again is not asked of the game again.
+local kept_day, rows, ranges = nil, {}, {}
 
 -- A new session: what was kept belongs to the old one.
 function M.reset()
-  neighbors_of, provinces_of_day, day_of_provinces, edges_cache = {}, nil, nil, {}
+  kept_day, rows, ranges = nil, {}, {}
 end
 
 -- A date as a day number that grows with it (the game has no leap years).
@@ -25,79 +25,52 @@ local function must(value, err, what)
   return value
 end
 
-local function neighbors(game, id)
-  local list = neighbors_of[id]
-  if not list then
-    list = must(game.province.neighbors(id))
-    neighbors_of[id] = list
-  end
-  return list
+local function today(day)
+  if kept_day ~= day then kept_day, rows, ranges = day, {}, {} end
 end
 
--- Every province by number, kept for the day.
-function M.provinces(game, day)
-  if day_of_provinces ~= day then
-    local byid = {}
-    for _, p in ipairs(must(game.province.list())) do byid[p.id] = p end
-    provinces_of_day, day_of_provinces, edges_cache = byid, day, {}
+-- The provinces numbered in ids (a set), by number, among those kept for
+-- the day; the ones not kept yet asked for in one call. A number that
+-- names no province is kept as false.
+function M.provinces(game, day, ids)
+  today(day)
+  local missing = {}
+  for id in pairs(ids) do
+    if rows[id] == nil then missing[#missing + 1] = id end
   end
-  return provinces_of_day
+  if #missing > 0 then
+    for _, p in ipairs(must(game.province.list({ provinces = missing }))) do rows[p.id] = p end
+    for _, id in ipairs(missing) do
+      if rows[id] == nil then rows[id] = false end
+    end
+  end
+  return rows
 end
 
 local function passable(provinces, id)
   local p = provinces[id]
-  return p ~= nil and p.kind == "land"
-end
-
--- Provinces within radius steps of center over edges.
-function M.members(center, radius, edges)
-  local seen, queue, first = { [center] = 0 }, { center }, 1
-  while queue[first] do
-    local node = queue[first]
-    first = first + 1
-    if seen[node] < radius then
-      for _, next in ipairs(edges[node] or {}) do
-        if seen[next] == nil then
-          seen[next] = seen[node] + 1
-          queue[#queue + 1] = next
-        end
-      end
-    end
-  end
-  return seen
+  return p and p.kind == "land"
 end
 
 -- The range around center the army may cross by land, forts ignored: the
--- steps it may take among provinces within radius (and from where it
--- stands), and the members. Kept for the day per army, center and radius.
-function M.range(game, provinces, army, origin, center, radius)
+-- steps it may take within it, and the members with their fewest steps.
+-- Kept for the day per army, center and radius.
+function M.range(game, day, army, origin, center, radius)
+  local provinces = M.provinces(game, day, { [center] = true, [origin] = true })
   if not passable(provinces, center) or not passable(provinces, origin) then
     error("center or army location is not passable land", 0)
   end
-  local key = army .. ":" .. origin .. ":" .. center .. ":" .. radius
-  local kept = edges_cache[key]
-  if kept then return kept.edges, kept.members end
-  local relevant = M.members(center, radius, setmetatable({}, {
-    __index = function(_, id)
-      local list = {}
-      for _, n in ipairs(neighbors(game, id)) do list[#list + 1] = n.province end
-      return list
-    end,
-  }))
-  relevant[origin] = relevant[origin] or 0
-  local edges = {}
-  for id in pairs(relevant) do
-    local list = {}
-    for _, n in ipairs(neighbors(game, id)) do
-      if relevant[n.province] and must(game.army.can_step(army, id, n.province)) then
-        list[#list + 1] = n.province
-      end
+  local key = army .. ":" .. center .. ":" .. radius
+  local kept = ranges[key]
+  if not kept then
+    local edges, members = {}, {}
+    for _, r in ipairs(must(game.army.range(army, center, radius))) do
+      edges[r.province], members[r.province] = r.next, r.steps
     end
-    edges[id] = list
+    kept = { edges = edges, members = members }
+    ranges[key] = kept
   end
-  local members = M.members(center, radius, edges)
-  edges_cache[key] = { edges = edges, members = members }
-  return edges, members
+  return kept.edges, kept.members
 end
 
 local function blocked_by(army, what)
@@ -115,8 +88,12 @@ function M.snapshot(game, session_id, snapshot_id, task, current_target)
   local me = must(game.army.get(task.army))
   if #me.blocked > 0 then error("the army cannot take orders now: " .. table.concat(me.blocked, ", "), 0) end
   local day = M.day(session.date)
-  local provinces = M.provinces(game, day)
-  local edges, members = M.range(game, provinces, task.army, me.province, task.center, task.radius)
+  local edges, members = M.range(game, day, task.army, me.province, task.center, task.radius)
+  local wanted = { [me.province] = true, [task.center] = true }
+  for id in pairs(members) do wanted[id] = true end
+  if #me.route > 0 then wanted[me.route[#me.route]] = true end
+  if current_target then wanted[current_target] = true end
+  local provinces = M.provinces(game, day, wanted)
   local player = session.player
   local occupied, enemies = {}, {}
   for id in pairs(members) do
@@ -137,13 +114,19 @@ function M.snapshot(game, session_id, snapshot_id, task, current_target)
   for _, e in ipairs(enemies) do goals[e.province] = true end
   for id in pairs(occupied) do goals[id] = true end
   if current_target then goals[current_target] = true end
-  local steps = { [me.province] = 0 }
+  local routes, on_routes = {}, {}
   for goal in pairs(goals) do
     local route, err = game.army.route_to(task.army, goal)
     if err and err.code == "not_ready" then error("route to " .. goal .. ": " .. err.message, 0) end
+    routes[goal] = route
+    for _, p in ipairs(route or {}) do on_routes[p] = true end
+  end
+  provinces = M.provinces(game, day, on_routes)
+  local steps = { [me.province] = 0 }
+  for goal, route in pairs(routes) do
     -- A route through sea, lakes or wasteland would need transports: skipped.
-    local overland = route ~= nil
-    for _, p in ipairs(route or {}) do
+    local overland = true
+    for _, p in ipairs(route) do
       if not passable(provinces, p) then overland = false end
     end
     if overland and goal ~= me.province then steps[goal] = #route end

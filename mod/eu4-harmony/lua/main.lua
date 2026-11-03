@@ -140,8 +140,7 @@ local function preview(game)
     end
     local a = must(game.army.get(wanted.army))
     local s = must(game.session.get())
-    local provinces = world.provinces(game, world.day(s.date))
-    local _, members = world.range(game, provinces, wanted.army, a.province, wanted.center, wanted.radius)
+    local _, members = world.range(game, world.day(s.date), wanted.army, a.province, wanted.center, wanted.radius)
     local colors = {}
     for p in pairs(members) do colors[p] = p == wanted.center and CENTER_COLOR or RANGE_COLOR end
     must(game.map.paint(colors))
