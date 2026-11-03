@@ -5,13 +5,13 @@
 -- tries again a little later.
 local M = {}
 
--- Provinces and ranges are kept for one game day: what a day asked for
--- again is not asked of the game again.
-local kept_day, rows, ranges = nil, {}, {}
+-- Neighbors never change in a session; provinces and ranges are kept for
+-- one game day: what a day asked for again is not asked of the game again.
+local neighbors_of, kept_day, rows, ranges = {}, nil, {}, {}
 
 -- A new session: what was kept belongs to the old one.
 function M.reset()
-  kept_day, rows, ranges = nil, {}, {}
+  neighbors_of, kept_day, rows, ranges = {}, nil, {}, {}
 end
 
 -- A date as a day number that grows with it (the game has no leap years).
@@ -23,6 +23,16 @@ end
 local function must(value, err, what)
   if err then error(what .. ": " .. err.code .. ": " .. err.message, 0) end
   return value
+end
+
+local function neighbors(game, id)
+  local list = neighbors_of[id]
+  if not list then
+    list = {}
+    for _, n in ipairs(must(game.province.neighbors(id))) do list[#list + 1] = n.province end
+    neighbors_of[id] = list
+  end
+  return list
 end
 
 local function today(day)
@@ -52,22 +62,49 @@ local function passable(provinces, id)
   return p and p.kind == "land"
 end
 
+-- Provinces within radius steps of center over edges (a table of lists,
+-- or a function giving a province's list), by their fewest steps.
+function M.members(center, radius, edges)
+  local next_of = type(edges) == "function" and edges or function(id) return edges[id] or {} end
+  local seen, queue, first = { [center] = 0 }, { center }, 1
+  while queue[first] do
+    local node = queue[first]
+    first = first + 1
+    if seen[node] < radius then
+      for _, next in ipairs(next_of(node)) do
+        if seen[next] == nil then
+          seen[next] = seen[node] + 1
+          queue[#queue + 1] = next
+        end
+      end
+    end
+  end
+  return seen
+end
+
 -- The range around center the army may cross by land, forts ignored: the
--- steps it may take within it, and the members with their fewest steps.
--- Kept for the day per army, center and radius.
+-- steps it may take among the provinces within radius (and from where it
+-- stands), and the members with their fewest steps. Kept for the day per
+-- army, origin, center and radius.
 function M.range(game, day, army, origin, center, radius)
   local provinces = M.provinces(game, day, { [center] = true, [origin] = true })
   if not passable(provinces, center) or not passable(provinces, origin) then
     error("center or army location is not passable land", 0)
   end
-  local key = army .. ":" .. center .. ":" .. radius
+  local key = army .. ":" .. origin .. ":" .. center .. ":" .. radius
   local kept = ranges[key]
   if not kept then
-    local edges, members = {}, {}
-    for _, r in ipairs(must(game.army.range(army, center, radius))) do
-      edges[r.province], members[r.province] = r.next, r.steps
+    local relevant = M.members(center, radius, function(id) return neighbors(game, id) end)
+    relevant[origin] = relevant[origin] or 0
+    local edges = {}
+    for id in pairs(relevant) do
+      local list = {}
+      for _, n in ipairs(neighbors(game, id)) do
+        if relevant[n] and must(game.army.can_step(army, id, n)) then list[#list + 1] = n end
+      end
+      edges[id] = list
     end
-    kept = { edges = edges, members = members }
+    kept = { edges = edges, members = M.members(center, radius, edges) }
     ranges[key] = kept
   end
   return kept.edges, kept.members
