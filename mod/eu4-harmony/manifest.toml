@@ -2,5 +2,5 @@
 # its extension is lua/main.lua, its interface fragments are in ui/.
 # The id is the native extension's, so the saves it wrote are read here.
 id = "regional-combat"
-api_version = "0.2"
+api_version = "0.3"
 description = "RC_DESCRIPTION"

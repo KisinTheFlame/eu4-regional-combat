@@ -316,7 +316,7 @@ return {
 
   -- What the save keeps: each task's army, whether it is on, its center
   -- and radius; the shape the native extension wrote, so its saves load.
-  on_save = function(game)
+  save_data = function(game)
     local armies = {}
     for army, t in pairs(tasks) do
       armies[#armies + 1] = { army = army, enabled = t.enabled, center = t.center, radius = t.radius }

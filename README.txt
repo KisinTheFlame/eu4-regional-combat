@@ -41,6 +41,7 @@ docs/requirements.txt                 需求确认稿
 开发（eu4-harmony.exe 在游戏目录的 eu4-harmony\ 下，或由框架仓库构建）
 cd mod
 eu4-harmony test                 运行 eu4-harmony\tests\ 下的测试
+eu4-harmony reload --watch       游戏运行时，Lua 和文字一改动就在游戏里就地重载（界面片段和清单要重启游戏）
 eu4-harmony types                重新生成编辑器的类型定义（.eu4-harmony\types\）
 eu4-harmony link                 在用户目录 mod\ 下登记，之后在启动器里勾选
 eu4-harmony package              生成上传创意工坊用的干净目录 ..\regional-combat-package
