@@ -1,14 +1,15 @@
 EU4 区域自动作战（EU4 Harmony Mod）
-2026-10-27
+2026-11-03
 
-本仓库是基于 EU4 Harmony 框架（D:\Workspace\eu4-harmony）的一个 Mod。
+本仓库是基于 EU4 Harmony 框架（D:\Workspace\eu4-harmony）的一个 Mod，用 Lua 写成：
 游戏读取、行军命令、界面注入、地图着色、存档数据和本地化都由框架提供；
-这里只保留区域作战自己的逻辑：C++ 决策核心、任务管理、设置界面和范围预览。
+这里只保留区域作战自己的逻辑：决策核心、任务管理、设置界面和范围预览。
 需要先在游戏目录安装 EU4 Harmony，再在 Paradox 启动器的合集里启用本 Mod。
+不需要编译：Mod 就是 Lua 脚本和文本文件。
 
 玩法
 选中一支自己的陆军，左键军队面板按钮区的"区域"按钮（英文为"Zone"）启用/关闭；右键调整半径并预览、应用或取消。
-文字有中文和英文两份：装了中文字体插件且 Windows 显示语言为中文时显示中文，否则显示英文。
+文字有中文和英文两份，由框架按玩家语言显示。
 默认半径 5，以启用当时的位置为固定中心。手动给这支军队下令或战败会关闭它的任务。
 范围按省份地理相邻步数计算，考虑通行权和海峡封锁，忽略要塞；实际移动用游戏自己的寻路。
 可见敌军优先，其次收复本国被敌对势力占领的省份；没有目标则返回固定中心。
@@ -16,8 +17,8 @@ EU4 区域自动作战（EU4 Harmony Mod）
 需求确认稿见 docs/requirements.txt。
 
 保存
-任务设置作为本扩展的存档数据，由框架写在存档之外，按存档完整 SHA256、路径和日期绑定；
-对不上时任务默认关闭。拆分出的新军队默认关闭；合并后只保留主体军队的设置。
+任务设置（每支军队是否开启、固定中心、半径）是本 Mod 的存档数据，由框架写进存档本身；
+读档时恢复仍属于玩家的陆军的任务。形状与原生（DLL）版写的相同，原生版写过的存档也能读回。
 
 限制
 - 只支持单人；框架尚未识别多人模式，不要在多人游戏中使用。
@@ -26,23 +27,20 @@ EU4 区域自动作战（EU4 Harmony Mod）
 - 目标排序用游戏寻路所选路线的步数，不保证最少步数；首选路线经过海域时跳过。
 
 目录
-mod/                      Mod 本体（descriptor.mod、界面片段、资源）
-mod/eu4-harmony/          框架清单和注入到军队面板的界面片段；win64/ 放构建出的扩展 DLL
-mod/eu4-harmony/localisation/  中文和英文文字（普通 UTF-8，由框架按玩家语言显示）
-mod/gfx/interface/        半径设置框背景（由 extension/tools/settings_background.py 从原版贴图生成）
-mod/extension/            扩展的 Rust 工程（依赖 eu4-harmony/sdk）
-  src/lib.rs              任务、开关与设置界面、范围预览、存档数据
-  src/world.rs            用框架能力拼出决策核心的世界快照
-  src/core.rs             决策核心 C ABI 的 Rust 封装
-src/                      C++ 决策核心（combat_core）及其 C ABI（core_bridge）
-tests/                    决策核心的 C++ 测试
-docs/requirements.txt     需求确认稿
-（原生版的逆向发现已移到框架仓库 docs/research/regional-combat/，框架的游戏能力据此实现）
+mod/                                  Mod 本体（descriptor.mod、资源）
+mod/eu4-harmony/manifest.toml         框架清单：id、api_version、介绍
+mod/eu4-harmony/lua/main.lua          任务、开关与设置界面、范围预览、存档数据
+mod/eu4-harmony/lua/world.lua         用框架能力拼出决策核心的世界快照
+mod/eu4-harmony/lua/core.lua          决策核心：每支军队每天选择攻击、收复或返回
+mod/eu4-harmony/ui/single_unitpanel/  注入军队面板的界面片段（buttons/ 为按钮区）
+mod/eu4-harmony/localisation/         中文和英文文字
+mod/eu4-harmony/tests/                测试：core_test.lua（决策核心）、mod_test.lua（Mod 本身，用假游戏）
+mod/gfx/interface/                    半径设置框背景（由 tools/settings_background.py 从原版贴图生成）
+docs/requirements.txt                 需求确认稿
 
-构建与测试（eu4-harmony.exe 由框架仓库 cargo build --release 生成）
+开发（eu4-harmony.exe 在游戏目录的 eu4-harmony\ 下，或由框架仓库构建）
 cd mod
-eu4-harmony build                编译扩展（release；--debug 为调试版），放到 mod\eu4-harmony\win64\regional_combat.dll
+eu4-harmony test                 运行 eu4-harmony\tests\ 下的测试
+eu4-harmony types                重新生成编辑器的类型定义（.eu4-harmony\types\）
 eu4-harmony link                 在用户目录 mod\ 下登记，之后在启动器里勾选
 eu4-harmony package              生成上传创意工坊用的干净目录 ..\regional-combat-package
-扩展测试：cd mod\extension 后 cargo test --release
-C++ 决策核心的独立测试：powershell -ExecutionPolicy Bypass -File .\build.ps1

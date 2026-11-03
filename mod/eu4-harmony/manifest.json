@@ -1,9 +1,0 @@
-{
-  "id": "regional-combat",
-  "api_version": "0.1",
-  "extension": "win64/regional_combat.dll",
-  "ui": [
-    { "file": "ui/toggle.gui", "into": "single_unitpanel", "area": "buttons" },
-    { "file": "ui/settings.gui", "into": "single_unitpanel" }
-  ]
-}

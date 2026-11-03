@@ -1,5 +1,4 @@
 /build/
-/mod/extension/target/
 *.obj
 *.pdb
 *.ilk
@@ -9,3 +8,5 @@
 *.exp
 *.log
 /regional-combat-package/
+# Written by eu4-harmony types, again for each version of the tool.
+/mod/.eu4-harmony/
