@@ -8,7 +8,7 @@ EU4 区域自动作战（EU4 Harmony Mod）
 不需要编译：Mod 就是 Lua 脚本和文本文件。
 
 玩法
-选中一支自己的陆军，左键军队面板按钮区的"区域"按钮（英文为"Zone"）启用/关闭；右键调整半径并预览、应用或取消。
+选中一支自己的陆军，左键军队面板按钮区的"区域"按钮（英文为"Zone"）启用/关闭；右键打开设置窗口调整半径，同时在地图上预览范围，改动即时生效。
 文字有中文和英文两份，由框架按玩家语言显示。
 默认半径 5，以启用当时的位置为固定中心。手动给这支军队下令或战败会关闭它的任务。
 范围按省份地理相邻步数计算，考虑通行权和海峡封锁，忽略要塞；实际移动用游戏自己的寻路。
@@ -32,10 +32,9 @@ mod/eu4-harmony/manifest.toml         框架清单：id、api_version、介绍
 mod/eu4-harmony/lua/main.lua          任务、开关与设置界面、范围预览、存档数据
 mod/eu4-harmony/lua/world.lua         用框架能力拼出决策核心的世界快照
 mod/eu4-harmony/lua/core.lua          决策核心：每支军队每天选择攻击、收复或返回
-mod/eu4-harmony/ui/single_unitpanel/  注入军队面板的界面片段（buttons/ 为按钮区）
+mod/eu4-harmony/ui/single_unitpanel/  注入军队面板按钮区的界面片段（buttons/）
 mod/eu4-harmony/localisation/         中文和英文文字
 mod/eu4-harmony/tests/                测试：core_test.lua（决策核心）、mod_test.lua（Mod 本身，用假游戏）
-mod/gfx/interface/                    半径设置框背景（由 tools/settings_background.py 从原版贴图生成）
 docs/requirements.txt                 需求确认稿
 
 开发（eu4-harmony.exe 在游戏目录的 eu4-harmony\ 下，或由框架仓库构建）

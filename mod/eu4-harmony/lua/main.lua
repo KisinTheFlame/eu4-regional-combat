@@ -4,8 +4,9 @@
 -- the army's location becomes the fixed center of a range (default radius
 -- 5 land steps). Each game day the decision core (core.lua) chooses: attack
 -- a visible enemy in range, recover an own province under hostile
--- occupation, or return to the center. Right-click opens the radius editor
--- with a map preview. A manual order or a lost battle turns the task off.
+-- occupation, or return to the center. Right-click opens the settings
+-- window, whose radius takes effect at once, with a map preview, and closes
+-- it again. A manual order or a lost battle turns the task off.
 --
 -- Texts are in eu4-harmony/localisation/; EU4 Harmony shows them in the
 -- player language.
@@ -20,14 +21,13 @@ local RETRY_FRAMES = 15
 local PREVIEW_RETRY_FRAMES = 30
 local RANGE_COLOR = { r = 20, g = 75, b = 255 }
 local CENTER_COLOR = { r = 255, g = 200, b = 0 }
-local SETTINGS = { "settings_background", "settings_title", "settings_radius", "settings_minus", "settings_plus", "settings_apply", "settings_cancel" }
 
 local tasks = {} -- by army id
 local session = 0
 local serial = 0
 local cursor = nil -- the army that decided last
 local selected = nil
-local draft = nil -- the radius editor: { army, center, radius }
+local editing = nil -- the settings window's army and the center it previews: { army, center }
 local painted = nil -- what the map shows: "army:center:radius", or nil
 local preview_retry = nil -- the frame a deferred preview is tried again
 local frame = 0
@@ -61,6 +61,11 @@ local function task_for(army, center)
   return tasks[army]
 end
 
+local function radius_of(army)
+  local task = tasks[army]
+  return task and task.radius or DEFAULT_RADIUS
+end
+
 local function must(value, err, what)
   if err then error((what and what .. ": " or "") .. err.code .. ": " .. err.message, 0) end
   return value
@@ -69,7 +74,6 @@ end
 local function toggle(game, army)
   local a = game.army.get(army)
   if not a then return end
-  draft = nil
   local task = task_for(army, a.province)
   if task.enabled then
     -- Only an order this task gave is cancelled; the decision core stops it.
@@ -80,26 +84,31 @@ local function toggle(game, army)
     task.enabled, task.stop, task.center, task.core, task.decided, task.retry_at = true, false, a.province, nil, nil, 0
     log("army " .. army .. " task on: center " .. task.center .. " radius " .. task.radius)
   end
+  if editing and editing.army == army then editing.center = task.center end
 end
 
 local function open_settings(game, army)
   local a = game.army.get(army)
   if not a then return end
   local task = tasks[army]
-  if task and task.enabled then
-    draft = { army = army, center = task.center, radius = task.radius }
-  else
-    draft = { army = army, center = a.province, radius = task and task.radius or DEFAULT_RADIUS }
-  end
+  editing = { army = army, center = task and task.enabled and task.center or a.province }
+  game.window.open("settings")
 end
 
-local function apply_settings()
-  local d = draft
-  if not d then return end
-  draft = nil
-  local task = task_for(d.army, d.center)
-  task.radius, task.decided = d.radius, nil
-  log("army " .. d.army .. " radius " .. d.radius)
+local function close_settings(game)
+  editing = nil
+  game.window.close("settings")
+end
+
+-- A click on minus or plus, which the task takes at once.
+local function change_radius(click, plus)
+  local e = editing
+  if not e then return end
+  local task = task_for(e.army, e.center)
+  local radius = adjust_radius(task.radius, click, plus)
+  if radius == task.radius then return end
+  task.radius, task.decided = radius, nil
+  log("army " .. e.army .. " radius " .. radius)
 end
 
 -- Shows the controls that fit the selection.
@@ -107,25 +116,26 @@ local function paint_ui(game)
   local now = game.army.selected()
   if now ~= selected then
     selected = now
-    if draft and draft.army ~= selected then draft = nil end
+    if editing and editing.army ~= selected then close_settings(game) end
   end
   local task = selected and tasks[selected]
   game.ui.toggle.visible = selected ~= nil
   game.ui.glow.visible = task ~= nil and task.enabled
-  for _, name in ipairs(SETTINGS) do game.ui[name].visible = draft ~= nil end
-  if draft then
-    game.ui.settings_title.text = text.get("RC_TITLE")
-    game.ui.settings_radius.text = text.get("RC_RADIUS", { RADIUS = draft.radius })
-    game.ui.settings_minus.enabled = draft.radius > 0
-    game.ui.settings_plus.enabled = draft.radius < MAX_RADIUS
+  if editing then
+    local radius = radius_of(editing.army)
+    local w = game.window.settings
+    w.radius.text = text.get("RC_RADIUS", { RADIUS = radius })
+    w.minus.enabled = radius > 0
+    w.plus.enabled = radius < MAX_RADIUS
   end
 end
 
--- Keeps the map preview in line with the open editor or the selected task.
+-- Keeps the map preview in line with the settings window or the selected
+-- task.
 local function preview(game)
   local wanted
-  if draft then
-    wanted = draft
+  if editing then
+    wanted = { army = editing.army, center = editing.center, radius = radius_of(editing.army) }
   elseif selected and tasks[selected] and tasks[selected].enabled then
     local t = tasks[selected]
     wanted = { army = t.army, center = t.center, radius = t.radius }
@@ -258,8 +268,27 @@ end
 
 ---@type eu4.Handlers
 return {
+  windows = {
+    -- The selected army's radius, beside the army panel's buttons.
+    settings = {
+      size = { 330, 150 },
+      title = "RC_TITLE",
+      panel = false,
+      moveable = false,
+      anchor = "top_left",
+      offset = { 602, 329 },
+      items = {
+        { type = "row", spacing = 27, items = {
+          { type = "button", name = "minus", sprite = "GFX_arrow_left_big", size = { 24, 24 } },
+          { type = "text", name = "radius", size = { 180, 24 }, align = "center" },
+          { type = "button", name = "plus", sprite = "GFX_arrow_right_big", size = { 24, 24 } },
+        }},
+      },
+    },
+  },
+
   on_session = function(game, saved)
-    tasks, draft, selected, painted, preview_retry, cursor = {}, nil, nil, nil, nil, nil
+    tasks, editing, selected, painted, preview_retry, cursor = {}, nil, nil, nil, nil, nil
     world.reset()
     local s = game.session.get()
     session = s and s.number or 0
@@ -290,16 +319,18 @@ return {
     if not army then return end
     if name == "toggle" and not click.right then
       toggle(game, army)
+    elseif name == "toggle" and editing and editing.army == army then
+      close_settings(game)
     elseif name == "toggle" then
       open_settings(game, army)
-    elseif (name == "settings_minus" or name == "settings_plus") and draft then
-      draft.radius = adjust_radius(draft.radius, click, name == "settings_plus")
-    elseif name == "settings_apply" then
-      apply_settings()
-    elseif name == "settings_cancel" then
-      draft = nil
+    elseif name == "settings.minus" or name == "settings.plus" then
+      change_radius(click, name == "settings.plus")
     end
     paint_ui(game)
+  end,
+
+  on_window = function(game, name, open)
+    if name == "settings" and not open then editing = nil end
   end,
 
   on_army_ordered = function(game, army)
