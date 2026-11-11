@@ -3,5 +3,6 @@ tags={
 	"Gameplay"
 	"Military"
 }
-name="Regional Combat (EU4 Harmony)"
-supported_version="v1.37.*"
+name="Regional Combat"
+picture="thumbnail.png"
+supported_version="v1.37.5"
