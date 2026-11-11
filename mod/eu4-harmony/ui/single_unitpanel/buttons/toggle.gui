@@ -1,5 +1,5 @@
 # One button-area slot: the toggle and the glow shown while the selected
-# army's task is enabled. EU4 Harmony places the slot and prefixes the names.
+# army's task is enabled. Harmony places the slot and prefixes the names.
 guiButtonType = {
 	name = "toggle"
 	quadTextureSprite = "GFX_unitpanel_button_hunt_rebels"

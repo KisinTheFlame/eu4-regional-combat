@@ -1,4 +1,4 @@
-# What EU4 Harmony cannot tell from where this mod's files are (ADR 0029):
+# What Harmony cannot tell from where this mod's files are (ADR 0029):
 # its extension is lua/main.lua, its interface fragments are in ui/.
 # The id is the native extension's, so the saves it wrote are read here.
 id = "regional-combat"

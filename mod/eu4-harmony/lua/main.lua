@@ -1,4 +1,4 @@
--- Regional automatic combat, as an EU4 Harmony mod.
+-- Regional automatic combat, as an Harmony mod.
 --
 -- The player turns a task on for an own land army with the toggle button;
 -- the army's location becomes the fixed center of a range (default radius
@@ -8,7 +8,7 @@
 -- window, whose radius takes effect at once, with a map preview, and closes
 -- it again. A manual order or a lost battle turns the task off.
 --
--- Texts are in eu4-harmony/localisation/; EU4 Harmony shows them in the
+-- Texts are in eu4-harmony/localisation/; Harmony shows them in the
 -- player language.
 local core = require("core")
 local world = require("world")

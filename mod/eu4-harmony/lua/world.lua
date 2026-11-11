@@ -1,4 +1,4 @@
--- Builds the decision core's world snapshot from EU4 Harmony capabilities:
+-- Builds the decision core's world snapshot from Harmony capabilities:
 -- the geographic range under the army's access rights, own provinces under
 -- hostile occupation, visible attackable enemies, and the game's own routes.
 -- What the game will not answer yet (not_ready) is an error: the caller
