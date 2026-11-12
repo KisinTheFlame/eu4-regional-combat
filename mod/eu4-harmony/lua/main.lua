@@ -124,7 +124,7 @@ local function paint_ui(game)
   if editing then
     local radius = radius_of(editing.army)
     local w = game.window.settings
-    w.radius.text = text.get("RC_RADIUS", { RADIUS = radius })
+    w.radius.text = { key = "RC_RADIUS", values = { RADIUS = radius } }
     w.minus.enabled = radius > 0
     w.plus.enabled = radius < MAX_RADIUS
   end
@@ -272,7 +272,7 @@ return {
     -- The selected army's radius, beside the army panel's buttons.
     settings = {
       size = { 330, 150 },
-      title = "RC_TITLE",
+      title = { key = "RC_TITLE" },
       panel = false,
       moveable = false,
       anchor = "top_left",
@@ -292,7 +292,7 @@ return {
     world.reset()
     local s = game.session.get()
     session = s and s.number or 0
-    game.ui.toggle.tooltip = text.get("RC_TOOLTIP")
+    game.ui.toggle.tooltip = { key = "RC_TOOLTIP" }
     local own = {}
     for _, a in ipairs(game.army.list() or {}) do
       if a.kind == "army" then own[a.id] = true end
