@@ -1,24 +1,37 @@
-[b]Requires [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3837775887]Harmony[/url].[/b] Install Harmony first, as its page says.
+[b]Requires [url=https://steamcommunity.com/sharedfiles/filedetails/?id=3837775887]Harmony[/url] (0.4.0 or later).[/b] Subscribe to Harmony and copy its [b]version.dll[/b] next to [b]eu4.exe[/b] once as shown on Harmony's page, then enable Regional Combat in your playset.
 
 [h1]Regional Combat[/h1]
-Give an army a region to hold, and it fights there on its own. Turned on, the army pursues visible enemies within a radius of where it was turned on, retakes your provinces the enemy holds there, and returns to its center when there is nothing to do.
+[b]Assign any army a defense zone and let it fight there automatically — powered by Harmony.[/b] Stop chasing small AI stacks and sieging armies across your frontier by hand.
 
-[h2]Playing[/h2]
 [list]
-[*]Enable Regional Combat in your playset in the launcher, with Harmony installed.
-[*]Select one of your armies. In the army panel's buttons, left click [b]Zone[/b] to turn regional combat on or off.
-[*]Right click [b]Zone[/b] to set the radius; the range shows on the map while the window is open, and a change takes effect at once.
-[*]A manual order or a lost battle turns the army's task off.
+[*][b]Automatic pursuit:[/b] Hunts visible hostile armies inside your chosen province radius.
+[*][b]Automatic reconquest:[/b] Retakes your occupied provinces inside the zone once threats are clear.
+[*][b]Automatic return:[/b] Marches back to its assigned center province when the zone is quiet.
+[*][b]Live map preview:[/b] Right-click [b]Zone[/b] to adjust radius and preview the exact covered provinces directly on the map.
 [/list]
 
-[h2]Good to know[/h2]
+[h2]How to Play[/h2]
 [list]
-[*]Europa Universalis IV 1.37.5, single player only.
-[*]The range counts provinces by how they border each other; marching still follows military access and forts.
-[*]Visible enemies come first, then your lost provinces. It does not predict interceptions, compare strength, help subjects or use transports.
-[*]An army in battle, a siege, a retreat, exile or a mission of the game's own is left alone.
-[*]The armies' tasks are kept in the save.
+[*]Select one of your armies in-game.
+[*]Left-click [b]Zone[/b] on the army panel's button bar to turn regional combat on or off around the army's current province.
+[*]Right-click [b]Zone[/b] to adjust the radius (in adjacent-province steps); the covered region highlights on the map while open and changes take effect immediately.
+[*]Giving a manual move order or losing a battle automatically cancels the task.
+[/list]
+
+[h2]Good to Know[/h2]
+[list]
+[*]Distance counts adjacent province hops; marching still obeys vanilla military access and fort zone-of-control rules.
+[*]Prioritizes visible enemies first, then your occupied provinces; never overrides armies in combat, siege, retreat, exile, or vanilla missions.
+[*]Does not predict interceptions, compare army strength, assist subjects, or board naval transports.
+[*]Assigned army tasks are saved inside your save game.
+[*]Requires Steam Windows Europa Universalis IV [b]1.37.5[/b] (single player).
+[/list]
+
+[h2]More from the Harmony Ecosystem[/h2]
+[list]
+[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3837775887]Harmony[/url][/b] — Required core framework: HD CJK & system fonts, no-restart main menu, measured performance gains, and engine bug fixes.
+[*][b][url=https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796]Convenience Tools[/url][/b] — One-click country-wide Make States, Abandon States, and Raze in a native EU4 panel.
 [/list]
 
 [h2]Problems[/h2]
-Report them on [url=https://github.com/KisinTheFlame/eu4-harmony/issues]GitHub Issues[/url], with report.txt and core.log from [i]Documents\Paradox Interactive\Europa Universalis IV\eu4-harmony\logs\[/i].
+Report issues on [url=https://github.com/KisinTheFlame/eu4-harmony/issues]GitHub Issues[/url] with the troubleshooting archive from [b]Harmony Settings → About[/b].
