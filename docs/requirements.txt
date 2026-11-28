@@ -59,7 +59,7 @@ SHA-256：97dd63a811487fbe2c917f2c15b1e68f7222bef74a833889cf943c8010049d5e
 
 七、配置、保存和原版兼容
 新增状态集中存放于：
-C:\Users\kisin\Documents\Paradox Interactive\Europa Universalis IV\regional-combat\
+%USERPROFILE%\Documents\Paradox Interactive\Europa Universalis IV\regional-combat\
 由增强程序管理，不依赖Steam云同步覆盖该目录。
 独立状态保存各军队开关、固定中心、半径及恢复所需身份信息。
 状态与对应存档匹配时恢复任务，重新判断战场并选择目标。
