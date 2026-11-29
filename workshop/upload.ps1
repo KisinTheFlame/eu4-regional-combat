@@ -58,7 +58,8 @@ function Set-TomlInt([string]$Path, [string]$Key, [int64]$Value) {
 }
 
 function Escape-Vdf([string]$Value) {
-    return $Value.Replace("\", "\\").Replace('"', '\"').Replace("`r`n", "\n").Replace("`n", "\n").Replace("`t", "\t")
+    # SteamCMD preserves raw newlines inside quoted VDF strings and renders `\n` literally.
+    return $Value.Replace("`r`n", "`n").Replace("\", "\\").Replace('"', '\"').Replace("`t", "\t")
 }
 
 function Find-HarmonyCli([string]$Explicit) {
