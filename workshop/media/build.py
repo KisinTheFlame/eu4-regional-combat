@@ -173,6 +173,19 @@ def build_thumbnail_beta() -> Path:
     return out
 
 
+STEAM_PREVIEW_MAX_BYTES = 1024 * 1024
+
+
+def save_slide(img: Image.Image, out: Path) -> Path:
+    """Save a showcase slide under Steam ISteamUGC's 1 MiB preview limit."""
+    img.save(out, optimize=True)
+    if out.stat().st_size >= STEAM_PREVIEW_MAX_BYTES:
+        quantized = img.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+        quantized.save(out, optimize=True)
+    assert out.stat().st_size < STEAM_PREVIEW_MAX_BYTES, f"{out.name} exceeds 1 MiB: {out.stat().st_size}"
+    return out
+
+
 def build_01_zone_combat() -> Path:
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
@@ -211,9 +224,7 @@ def build_01_zone_combat() -> Path:
             d.text((rx + 30, ly), line, font=bf, fill=TEXT_MUTED)
             ly += 31
 
-    out = OUT / "01-zone-combat.png"
-    img.save(out, optimize=True)
-    return out
+    return save_slide(img, OUT / "01-zone-combat.png")
 
 
 def build_02_how_it_works() -> Path:
@@ -265,9 +276,7 @@ def build_02_how_it_works() -> Path:
             d.text((x0 + 34, ly), line, font=bf, fill=TEXT_MUTED)
             ly += 33
 
-    out = OUT / "02-how-it-works.png"
-    img.save(out, optimize=True)
-    return out
+    return save_slide(img, OUT / "02-how-it-works.png")
 
 
 def build_03_install_ecosystem() -> Path:
@@ -306,9 +315,7 @@ def build_03_install_ecosystem() -> Path:
     tb = d.textbbox((0, 0), trust, font=tf)
     d.text(((1920 - (tb[2] - tb[0])) // 2, ty + 36), trust, font=tf, fill=TEXT_PRIMARY)
 
-    out = OUT / "03-install-ecosystem.png"
-    img.save(out, optimize=True)
-    return out
+    return save_slide(img, OUT / "03-install-ecosystem.png")
 
 
 def main() -> None:

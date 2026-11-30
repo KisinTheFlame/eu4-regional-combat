@@ -1,0 +1,33 @@
+# Steam Workshop configuration for `eu4-harmony workshop`.
+tags = ["Gameplay", "Military"]
+slides = [
+    "../target/workshop-media/01-zone-combat.png",
+    "../target/workshop-media/02-how-it-works.png",
+    "../target/workshop-media/03-install-ecosystem.png",
+]
+
+[titles]
+english = "Regional Combat · powered by Harmony"
+schinese = "区域战斗 · 由 Harmony 驱动"
+tchinese = "區域戰鬥 · 由 Harmony 驅動"
+japanese = "Regional Combat · powered by Harmony"
+koreana = "Regional Combat · powered by Harmony"
+
+[descriptions]
+english = "description.english.bbcode"
+schinese = "description.schinese.bbcode"
+tchinese = "description.tchinese.bbcode"
+japanese = "description.japanese.bbcode"
+koreana = "description.korean.bbcode"
+
+[channels.public]
+published_file_id = 0
+content = "../target/workshop/public"
+cover = "../mod/thumbnail.png"
+
+[channels.beta]
+published_file_id = 3837793510
+content = "../target/workshop/beta"
+cover = "../target/workshop-media/thumbnail-beta.png"
+title_suffix = " (Beta)"
+required_items = [3837775887]

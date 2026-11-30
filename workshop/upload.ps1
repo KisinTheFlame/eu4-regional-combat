@@ -2,21 +2,24 @@
 .SYNOPSIS
     Packages and uploads Regional Combat to the Steam Workshop (beta or public channel).
 .DESCRIPTION
-    Reads workshop/item.toml, builds media covers via workshop/media/build.py,
-    validates and packages mod/ via eu4-harmony, stamps channel-specific descriptor.mod
-    metadata into target/workshop/<channel>/, and writes a SteamCMD VDF that never
-    overwrites localized Workshop titles, descriptions, or visibility on updates.
+    Reads workshop/item.toml and workshop/workshop.toml, builds media covers and
+    showcase slides via workshop/media/build.py, validates and packages mod/ via
+    eu4-harmony, stamps channel-specific descriptor.mod metadata into
+    target/workshop/<channel>/, and uploads through the signed-in desktop Steam
+    client via `eu4-harmony workshop` (no SteamCMD).
 .EXAMPLE
     .\workshop\upload.ps1 -Channel beta -DryRun
-    .\workshop\upload.ps1 -Channel beta -User <steam-login> -Note "Update beta build"
-    .\workshop\upload.ps1 -Channel public -User <steam-login> -Create
+    .\workshop\upload.ps1 -Channel beta -Note "Update beta build" -SyncPage
+    .\workshop\upload.ps1 -Channel public -Create
 #>
 [CmdletBinding()]
 param(
     [ValidateSet("public", "beta")]
     [string]$Channel = "public",
-    [string]$User = "",
     [switch]$Create,
+    [switch]$SyncPage,
+    [ValidateSet("", "public", "friends", "private", "unlisted")]
+    [string]$Visibility = "",
     [string]$Note = "",
     [switch]$DryRun,
     [switch]$NoBuildMedia,
@@ -26,10 +29,10 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $ItemTomlPath = Join-Path $RepoRoot "workshop\item.toml"
+$WorkshopTomlPath = Join-Path $RepoRoot "workshop\workshop.toml"
 $ModDir = Join-Path $RepoRoot "mod"
 $StageRoot = Join-Path $RepoRoot "target\workshop"
 $StageDir = Join-Path $StageRoot $Channel
-$VdfPath = Join-Path $StageRoot "$Channel.vdf"
 
 function Read-TomlInt([string]$Text, [string]$Key) {
     foreach ($line in ($Text -split "`r?`n")) {
@@ -54,12 +57,23 @@ function Set-TomlInt([string]$Path, [string]$Key, [int64]$Value) {
         }
     }
     if (-not $updated) { $out += "$Key = $Value" }
-    Set-Content -Path $Path -Value (($out -join "`n").TrimEnd("`n") + "`n") -NoNewline -Encoding UTF8
+    [System.IO.File]::WriteAllText($Path, (($out -join "`n").TrimEnd("`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 }
 
-function Escape-Vdf([string]$Value) {
-    # SteamCMD preserves raw newlines inside quoted VDF strings and renders `\n` literally.
-    return $Value.Replace("`r`n", "`n").Replace("\", "\\").Replace('"', '\"').Replace("`t", "\t")
+function Read-ChannelId([string]$Text, [string]$ChannelName) {
+    $inSection = $false
+    $target = "[channels.$ChannelName]"
+    foreach ($line in ($Text -split "`r?`n")) {
+        $clean = ($line -split "#", 2)[0].Trim()
+        if ($clean -match '^\[.*\]$') {
+            $inSection = ($clean -eq $target)
+            continue
+        }
+        if ($inSection -and $clean -match '^published_file_id\s*=\s*(\d+)$') {
+            return [int64]$Matches[1]
+        }
+    }
+    return 0
 }
 
 function Find-HarmonyCli([string]$Explicit) {
@@ -73,18 +87,6 @@ function Find-HarmonyCli([string]$Explicit) {
     $cmd = Get-Command "eu4-harmony" -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     throw "eu4-harmony.exe not found on PATH; pass -HarmonyCli <path> or set EU4_HARMONY_CLI"
-}
-
-function Find-SteamCmd {
-    if ($env:STEAMCMD) {
-        if (-not (Test-Path $env:STEAMCMD)) { throw "STEAMCMD not found: $env:STEAMCMD" }
-        return (Resolve-Path $env:STEAMCMD).Path
-    }
-    $cmd = Get-Command "steamcmd" -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    $local = Join-Path $env:LOCALAPPDATA "eu4-harmony-dev\steamcmd\steamcmd.exe"
-    if (Test-Path $local) { return $local }
-    throw "steamcmd.exe not found on PATH, STEAMCMD, or $local"
 }
 
 $itemText = Get-Content $ItemTomlPath -Raw
@@ -132,7 +134,7 @@ $descText = [regex]::Replace($descText, 'name="[^"]*"', "name=`"$channelName`"",
 if ($itemId -ne 0) {
     $descText += "remote_file_id=`"$itemId`"`n"
 }
-Set-Content -Path $descPath -Value $descText -NoNewline -Encoding UTF8
+[System.IO.File]::WriteAllText($descPath, $descText, (New-Object System.Text.UTF8Encoding($false)))
 Copy-Item -Path $coverPath -Destination (Join-Path $StageDir "thumbnail.png") -Force
 
 $changeNote = if ($Note.Trim()) {
@@ -144,47 +146,27 @@ $changeNote = if ($Note.Trim()) {
     if ($short) { "Update ($Channel, $short)" } else { "Update ($Channel)" }
 }
 
-$vdfLines = @(
-    '"workshopitem"'
-    '{'
-    "`t`"appid`"`t`t`"236850`""
-    "`t`"publishedfileid`"`t`t`"$itemId`""
-    "`t`"contentfolder`"`t`t`"$(Escape-Vdf $StageDir)`""
-    "`t`"previewfile`"`t`t`"$(Escape-Vdf (Join-Path $StageDir 'thumbnail.png'))`""
-)
-if ($Create) {
-    $vdfLines += "`t`"visibility`"`t`t`"2`""
-    $vdfLines += "`t`"title`"`t`t`"$(Escape-Vdf $channelName)`""
-}
-$vdfLines += "`t`"changenote`"`t`t`"$(Escape-Vdf $changeNote)`""
-$vdfLines += '}'
-Set-Content -Path $VdfPath -Value (($vdfLines -join "`n") + "`n") -NoNewline -Encoding UTF8
+$uploadArgs = @("workshop", "upload", "--config", $WorkshopTomlPath, "--channel", $Channel, "--note", $changeNote)
+if ($Create) { $uploadArgs += "--create" }
+if ($SyncPage) { $uploadArgs += "--sync-page" }
+if ($Visibility) { $uploadArgs += @("--visibility", $Visibility) }
 
 Write-Host "Staged ($Channel): $StageDir"
-Write-Host "VDF: $VdfPath"
 if ($DryRun) {
-    Write-Host "`n--- Generated VDF (DryRun) ---"
-    Get-Content $VdfPath
+    Write-Host "`n--- Command (DryRun) ---"
+    Write-Host "$cli $($uploadArgs -join ' ')"
     Write-Host "`n--- Staged descriptor.mod ---"
     Get-Content $descPath
     exit 0
 }
 
-if (-not $User.Trim()) { throw "-User <steam-login> is required unless -DryRun is specified." }
-$steamcmd = Find-SteamCmd
-& $steamcmd +login $User +workshop_build_item $VdfPath +quit
-if ($LASTEXITCODE -ne 0) { throw "SteamCMD exited with code $LASTEXITCODE" }
+& $cli @uploadArgs
+if ($LASTEXITCODE -ne 0) { throw "eu4-harmony workshop upload exited with code $LASTEXITCODE" }
 
 if ($Create) {
-    $written = Get-Content $VdfPath -Raw
-    if ($written -match '"publishedfileid"\s+"(\d+)"' -and [int64]$Matches[1] -ne 0) {
-        $newId = [int64]$Matches[1]
+    $newId = Read-ChannelId (Get-Content $WorkshopTomlPath -Raw) $Channel
+    if ($newId -ne 0) {
         Set-TomlInt $ItemTomlPath $idKey $newId
-        Write-Host "Created $Channel Workshop item $newId (private) and recorded $idKey = $newId in workshop/item.toml."
-        Write-Host "URL: https://steamcommunity.com/sharedfiles/filedetails/?id=$newId"
-    } else {
-        throw "SteamCMD did not write a new publishedfileid into $VdfPath"
+        Write-Host "Recorded $idKey = $newId in workshop/item.toml."
     }
-} else {
-    Write-Host "Uploaded Regional Combat ($Channel) to https://steamcommunity.com/sharedfiles/filedetails/?id=$itemId"
 }
