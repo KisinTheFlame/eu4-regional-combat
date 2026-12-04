@@ -150,7 +150,7 @@ local function preview(game)
     end
     local a = must(game.army.get(wanted.army))
     local s = must(game.session.get())
-    local _, members = world.range(game, world.day(s.date), wanted.army, a.province, wanted.center, wanted.radius)
+    local _, members = world.range(game, world.day(s.date), wanted.army, a.province, wanted.center, wanted.radius, world.is_exiled(a))
     local colors = {}
     for p in pairs(members) do colors[p] = p == wanted.center and CENTER_COLOR or RANGE_COLOR end
     must(game.map.paint(colors))
@@ -164,7 +164,7 @@ local function preview(game)
 end
 
 -- One decision of a task: the core ticked on a fresh snapshot, and its
--- command, if any, given once a second snapshot still justifies it.
+-- command, if any, given in the same synchronous game-frame safe point.
 local function run(game, task, day)
   if task.stop then
     local a = must(game.army.get(task.army))
@@ -174,8 +174,7 @@ local function run(game, task, day)
     end
   end
   serial = serial + 1
-  local before = world.snapshot(game, session_id(), serial, task, task.current_target)
-  local w = before.value
+  local w = world.snapshot(game, session_id(), serial, task, task.current_target)
   local configuration = { army = task.army, center = task.center, radius = task.radius, enabled = task.enabled or task.stop }
   if not task.core then
     local c = core.new(task.army)
@@ -203,11 +202,6 @@ local function run(game, task, day)
   local command = decision.command
   if command.kind == "none" then return end
   local accepted, why = pcall(function()
-    serial = serial + 1
-    local after = world.snapshot(game, session_id(), serial, task, command.destination)
-    if command.kind == "move" and not world.target_valid(before, after, command.destination, task.center) then
-      error("target moved, disappeared or left the range", 0)
-    end
     -- A route this task did not give is never replaced or cancelled.
     local army = must(game.army.get(task.army))
     if #army.route > 0 and army.route_by ~= "this_mod" then error("the army follows a route this task did not give", 0) end

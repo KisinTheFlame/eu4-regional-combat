@@ -5,13 +5,14 @@
 -- tries again a little later.
 local M = {}
 
--- Neighbors never change in a session; provinces and ranges are kept for
--- one game day: what a day asked for again is not asked of the game again.
-local neighbors_of, kept_day, rows, ranges = {}, nil, {}, {}
+-- Neighbors never change in a session; provinces, access answers and ranges
+-- are kept for one game day: what a day asked for again is not asked of the
+-- game again.
+local neighbors_of, kept_day, rows, ranges, access_by_bucket = {}, nil, {}, {}, {}
 
 -- A new session: what was kept belongs to the old one.
 function M.reset()
-  neighbors_of, kept_day, rows, ranges = {}, nil, {}, {}
+  neighbors_of, kept_day, rows, ranges, access_by_bucket = {}, nil, {}, {}, {}
 end
 
 -- A date as a day number that grows with it (the game has no leap years).
@@ -21,7 +22,7 @@ function M.day(date)
 end
 
 local function must(value, err, what)
-  if err then error(what .. ": " .. err.code .. ": " .. err.message, 0) end
+  if err then error((what and what .. ": " or "") .. err.code .. ": " .. err.message, 0) end
   return value
 end
 
@@ -29,14 +30,62 @@ local function neighbors(game, id)
   local list = neighbors_of[id]
   if not list then
     list = {}
-    for _, n in ipairs(must(game.province.neighbors(id))) do list[#list + 1] = n.province end
+    for _, n in ipairs(must(game.province.neighbors(id))) do
+      list[#list + 1] = { province = n.province, strait = n.strait == true }
+    end
     neighbors_of[id] = list
   end
   return list
 end
 
 local function today(day)
-  if kept_day ~= day then kept_day, rows, ranges = day, {}, {} end
+  if kept_day ~= day then kept_day, rows, ranges, access_by_bucket = day, {}, {}, {} end
+end
+
+local function access_cache(bucket)
+  local c = access_by_bucket[bucket]
+  if not c then
+    c = { enterable = {}, strait = {} }
+    access_by_bucket[bucket] = c
+  end
+  return c
+end
+
+-- Whether `army` (in access bucket `bucket`) may take `edge` from `from`.
+-- For non-strait land edges, can_step depends only on the destination province,
+-- so one answer per destination serves every non-strait neighbor that day.
+-- Straits are cached per directed edge because blockades depend on the strait.
+local function can_step_cached(game, army, bucket, from, edge)
+  local to = edge.province
+  local c = access_cache(bucket)
+  if edge.strait then
+    if c.enterable[to] == false then return false end
+    local key = from .. ":" .. to
+    local ok = c.strait[key]
+    if ok == nil then
+      ok = must(game.army.can_step(army, from, to)) == true
+      c.strait[key] = ok
+      if ok then c.enterable[to] = true end
+    end
+    return ok
+  end
+  local ok = c.enterable[to]
+  if ok == nil then
+    ok = must(game.army.can_step(army, from, to)) == true
+    c.enterable[to] = ok
+  end
+  return ok
+end
+
+local function blocked_by(army, what)
+  for _, b in ipairs(army.blocked or {}) do
+    if b == what then return true end
+  end
+  return false
+end
+
+function M.is_exiled(army)
+  return blocked_by(army, "exiled")
 end
 
 -- The provinces numbered in ids (a set), by number, among those kept for
@@ -83,38 +132,60 @@ function M.members(center, radius, edges)
 end
 
 -- The range around center the army may cross by land, forts ignored: the
--- steps it may take among the provinces within radius (and from where it
--- stands), and the members with their fewest steps. Kept for the day per
--- army, origin, center and radius.
-function M.range(game, day, army, origin, center, radius)
+-- steps it may take among the provinces within radius, and the members with
+-- their fewest steps. Kept for the day per army (and exiled state) and center
+-- as an incrementally expanded BFS tree, so smaller radii slice without
+-- querying the game again and larger radii continue from the frontier.
+function M.range(game, day, army, origin, center, radius, exiled)
   local provinces = M.provinces(game, day, { [center] = true, [origin] = true })
   if not passable(provinces, center) or not passable(provinces, origin) then
     error("center or army location is not passable land", 0)
   end
-  local key = army .. ":" .. origin .. ":" .. center .. ":" .. radius
-  local kept = ranges[key]
-  if not kept then
-    local relevant = M.members(center, radius, function(id) return neighbors(game, id) end)
-    relevant[origin] = relevant[origin] or 0
-    local edges = {}
-    for id in pairs(relevant) do
+  if exiled == nil then
+    local a = must(game.army.get(army))
+    exiled = blocked_by(a, "exiled")
+  end
+  -- Keyed per army (not shared across armies) because EU4's can_enter and
+  -- strait_open depend on per-army state (conquistadors, condottieri military
+  -- tag, previous-province exemptions) in addition to exiled status.
+  local bucket = army .. ":" .. (exiled and "exiled" or "normal")
+  local key = bucket .. ":" .. center
+  local entry = ranges[key]
+  if not entry then
+    entry = { max_radius = 0, dist = { [center] = 0 }, edges = {}, frontier = { center }, exhausted = false }
+    ranges[key] = entry
+  end
+  while entry.max_radius < radius and not entry.exhausted do
+    -- Stage one BFS level locally and commit only once the whole level
+    -- succeeds, so a transient error (e.g. not_ready) never corrupts entry.
+    local level_dist, level_edges, next_frontier = {}, {}, {}
+    local next_d = entry.max_radius + 1
+    for _, id in ipairs(entry.frontier) do
       local list = {}
-      for _, n in ipairs(neighbors(game, id)) do
-        if relevant[n] and must(game.army.can_step(army, id, n)) then list[#list + 1] = n end
+      for _, edge in ipairs(neighbors(game, id)) do
+        local n = edge.province
+        if entry.dist[n] == nil and level_dist[n] == nil and can_step_cached(game, army, bucket, id, edge) then
+          list[#list + 1] = n
+          level_dist[n] = next_d
+          next_frontier[#next_frontier + 1] = n
+        end
       end
-      edges[id] = list
+      level_edges[id] = list
     end
-    kept = { edges = edges, members = M.members(center, radius, edges) }
-    ranges[key] = kept
+    for id, d in pairs(level_dist) do entry.dist[id] = d end
+    for id, list in pairs(level_edges) do entry.edges[id] = list end
+    entry.frontier = next_frontier
+    entry.max_radius = next_d
+    if #next_frontier == 0 then entry.exhausted = true end
   end
-  return kept.edges, kept.members
-end
-
-local function blocked_by(army, what)
-  for _, b in ipairs(army.blocked) do
-    if b == what then return true end
+  local edges, members = {}, {}
+  for id, d in pairs(entry.dist) do
+    if d <= radius then
+      members[id] = d
+      if d < radius and entry.edges[id] then edges[id] = entry.edges[id] end
+    end
   end
-  return false
+  return edges, members
 end
 
 -- Everything the decision core needs for one task, or an error saying why
@@ -125,15 +196,9 @@ function M.snapshot(game, session_id, snapshot_id, task, current_target)
   local me = must(game.army.get(task.army))
   if #me.blocked > 0 then error("the army cannot take orders now: " .. table.concat(me.blocked, ", "), 0) end
   local day = M.day(session.date)
-  local edges, members = M.range(game, day, task.army, me.province, task.center, task.radius)
+  local edges, members = M.range(game, day, task.army, me.province, task.center, task.radius, false)
   local wanted = { [me.province] = true, [task.center] = true }
   for id in pairs(members) do wanted[id] = true end
-  -- The edges reach provinces near the range the army may not step to; the
-  -- core checks each of them is in the snapshot.
-  for id, list in pairs(edges) do
-    wanted[id] = true
-    for _, n in ipairs(list) do wanted[n] = true end
-  end
   if #me.route > 0 then wanted[me.route[#me.route]] = true end
   if current_target then wanted[current_target] = true end
   local provinces = M.provinces(game, day, wanted)
@@ -187,7 +252,7 @@ function M.snapshot(game, session_id, snapshot_id, task, current_target)
   end
   for goal in pairs(goals) do row(goal) end
   if #me.route > 0 then row(me.route[#me.route]) end
-  local value = {
+  return {
     session_id = session_id, snapshot_id = snapshot_id, day = day, complete = true, paused = false,
     army = { key = task.army, province = me.province, destination = me.route[#me.route], can_accept_orders = true },
     provinces = rows, range_edges = edges, enemies = enemies,
@@ -196,32 +261,6 @@ function M.snapshot(game, session_id, snapshot_id, task, current_target)
       origins = { [me.province] = { complete = true, path_context = "harmony:" .. session_id .. ":" .. day .. ":" .. task.army, steps = steps } },
     },
   }
-  return { value = value, members = members }
-end
-
--- A move chosen on before may only go ahead if after still justifies it:
--- the same visible enemy still there in range, the province still an own
--- one under hostile occupation, or the center.
-function M.target_valid(before, after, destination, center)
-  if destination == center then return true end
-  if not after.members[destination] then return false end
-  local function lost(s)
-    local p = s.value.provinces[destination]
-    return p ~= nil and p.owned_by_player and p.occupied_by_hostile
-  end
-  if lost(before) and lost(after) then return true end
-  local function enemies_at(s)
-    local keys = {}
-    for _, e in ipairs(s.value.enemies) do
-      if e.province == destination and e.visible and e.legally_attackable then keys[e.key] = true end
-    end
-    return keys
-  end
-  local was = enemies_at(before)
-  for key in pairs(enemies_at(after)) do
-    if was[key] then return true end
-  end
-  return false
 end
 
 return M
