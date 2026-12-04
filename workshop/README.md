@@ -3,7 +3,7 @@
 Regional Combat maintains two Steam Workshop channels aligned with Harmony:
 
 - **Beta channel** (`beta_published_file_id = 3837793510`): requires Harmony beta (`3837775887`).
-- **Public channel** (`published_file_id = 0` until Harmony 1.0.0 launch day): will be created alongside Harmony 1.0.0 and Convenience Tools so all three launch fresh together and form an official Workshop collection.
+- **Public channel** (`published_file_id = 3850559487`): requires Harmony (`3850559443`).
 
 ## Localized titles and descriptions
 

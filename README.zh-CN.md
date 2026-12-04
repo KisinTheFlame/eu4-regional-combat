@@ -26,11 +26,11 @@
 
 ## 依赖与安装
 
-1. 先安装 **[和鸣（Harmony）](https://steamcommunity.com/sharedfiles/filedetails/?id=3837775887)**（`1.0.0` 或更高版本，[GitHub](https://github.com/KisinTheFlame/eu4-harmony)），并按说明将 `version.dll` 复制到 `eu4.exe` 同级目录一次。
-2. 在 Steam 创意工坊订阅 **[区域战斗（Regional Combat）](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)**，并在 Paradox 启动器播放集中启用本 Mod。
+1. 先安装 **[和鸣（Harmony）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559443)**（`1.0.0` 或更高版本，[GitHub](https://github.com/KisinTheFlame/eu4-harmony)），并按说明将 `version.dll` 复制到 `eu4.exe` 同级目录一次。
+2. 在 Steam 创意工坊订阅 **[区域战斗（Regional Combat）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487)**，并在 Paradox 启动器播放集中启用本 Mod。
 3. 仅支持 Steam 平台的 Windows 版 EU4 1.37.5 单人游戏。
 
-同属和鸣生态的另一款推荐作品：**[便捷工具（Convenience Tools）](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)**（[GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)）——一键全国设立直辖州、取消直辖州与焚掠。
+同属和鸣生态的另一款推荐作品：**[便捷工具（Convenience Tools）](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528)**（[GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)）——一键全国设立直辖州、取消直辖州与焚掠。
 
 ## 仓库目录
 

@@ -21,9 +21,10 @@ japanese = "description.japanese.bbcode"
 koreana = "description.korean.bbcode"
 
 [channels.public]
-published_file_id = 0
+published_file_id = 3850559487
 content = "../target/workshop/public"
 cover = "../mod/thumbnail.png"
+required_items = [3850559443]
 
 [channels.beta]
 published_file_id = 3837793510

@@ -26,11 +26,11 @@ Select any land army, click **Zone** on the army panel's button bar, and let it 
 
 ## Requirements & Installation
 
-1. Install **[Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=3837775887)** (`1.0.0` or later, [GitHub](https://github.com/KisinTheFlame/eu4-harmony)) and copy its `version.dll` next to `eu4.exe` once as Harmony's instructions describe.
-2. Subscribe to **[Regional Combat](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)** on the Steam Workshop and enable it in your Paradox Launcher playset.
+1. Install **[Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559443)** (`1.0.0` or later, [GitHub](https://github.com/KisinTheFlame/eu4-harmony)) and copy its `version.dll` next to `eu4.exe` once as Harmony's instructions describe.
+2. Subscribe to **[Regional Combat](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559487)** on the Steam Workshop and enable it in your Paradox Launcher playset.
 3. Single player only on Steam Windows EU4 1.37.5.
 
-Also from the Harmony ecosystem: **[Convenience Tools](https://steamcommunity.com/sharedfiles/filedetails/?id=3838535796)** ([GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)) — one-click country-wide Make States, Abandon States, and Raze.
+Also from the Harmony ecosystem: **[Convenience Tools](https://steamcommunity.com/sharedfiles/filedetails/?id=3850559528)** ([GitHub](https://github.com/KisinTheFlame/eu4-convenience-tools)) — one-click country-wide Make States, Abandon States, and Raze.
 
 ## Repository Layout
 
