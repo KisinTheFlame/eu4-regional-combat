@@ -11,4 +11,4 @@ required_beta_item = 3837775887
 convenience_tools_id = 3838535796
 
 # Minimum Harmony release providing the required capability API.
-minimum_harmony_version = "0.4.0"
+minimum_harmony_version = "1.0.0"

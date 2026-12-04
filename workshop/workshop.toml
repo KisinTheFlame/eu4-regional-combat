@@ -10,8 +10,8 @@ slides = [
 english = "Regional Combat · powered by Harmony"
 schinese = "区域战斗 · 由 Harmony 驱动"
 tchinese = "區域戰鬥 · 由 Harmony 驅動"
-japanese = "Regional Combat · powered by Harmony"
-koreana = "Regional Combat · powered by Harmony"
+japanese = "地域戦闘 Regional Combat · powered by Harmony"
+koreana = "지역 전투 Regional Combat · powered by Harmony"
 
 [descriptions]
 english = "description.english.bbcode"

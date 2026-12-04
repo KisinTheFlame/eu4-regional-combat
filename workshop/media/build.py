@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Steam Workshop covers and 16:9 showcase slides for Regional Combat.
+"""Build bilingual (EN/ZH) Steam Workshop covers and 16:9 showcase slides for Regional Combat.
 
 Outputs generated artifacts into `target/workshop-media/` so only clean source
 assets and this script are tracked in Git.
@@ -27,6 +27,7 @@ TEAL_DARK = (24, 72, 68)
 GOLD = (218, 179, 102)
 GOLD_SOFT = (182, 149, 86)
 TEXT_PRIMARY = (244, 238, 227)
+TEXT_ZH_SUB = (216, 226, 238)
 TEXT_MUTED = (158, 177, 196)
 
 
@@ -70,6 +71,15 @@ def font_mono(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     return load_font(["consolab.ttf", "consola.ttf"] if bold else ["consola.ttf"], size)
 
 
+def font_zh(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
+    return load_font(["msyhbd.ttc", "simhei.ttf"] if bold else ["msyh.ttc", "simsun.ttc"], size)
+
+
+def font_zh_heading(size: int) -> ImageFont.FreeTypeFont:
+    harmony_serif = ROOT.parent / "eu4-harmony" / "fonts" / "simp_chinese_default_heading.ttf"
+    return load_font([harmony_serif, "msyhbd.ttc", "simhei.ttf"], size)
+
+
 def make_gradient_canvas(w: int, h: int) -> Image.Image:
     img = Image.new("RGB", (w, h), BG_TOP)
     px = img.load()
@@ -91,14 +101,16 @@ def draw_pill(
     x: int,
     y: int,
     text: str,
+    *,
     bg: tuple[int, int, int],
     fg: tuple[int, int, int],
     outline: tuple[int, int, int] | None = None,
-    size: int = 20,
+    size: int = 18,
     pad_x: int = 16,
-    pad_y: int = 7,
+    pad_y: int = 6,
+    cjk: bool = False,
 ) -> tuple[int, int]:
-    f = font_sans(size, "semibold")
+    f = font_zh(size, bold=True) if cjk else font_sans(size, "semibold")
     bb = d.textbbox((0, 0), text, font=f)
     tw, th = bb[2] - bb[0], bb[3] - bb[1]
     w, h = tw + pad_x * 2, th + pad_y * 2
@@ -107,13 +119,39 @@ def draw_pill(
     return w, h
 
 
-def draw_header(d: ImageDraw.ImageDraw, title: str, subtitle: str) -> None:
+def draw_bilingual_header(
+    d: ImageDraw.ImageDraw,
+    en_title: str,
+    zh_title: str,
+    zh_sub: str,
+    en_sub: str,
+    badge: str = "POWERED BY HARMONY  ·  EU4 1.37.5",
+) -> None:
     d.rectangle((0, 0, 1920, 6), fill=TEAL)
     d.rectangle((0, 0, 620, 6), fill=GOLD)
-    d.text((80, 44), title, font=font_serif(48, bold=True), fill=TEXT_PRIMARY)
-    d.text((80, 106), subtitle, font=font_sans(24), fill=TEXT_MUTED)
-    draw_pill(d, 1522, 48, "BUILT ON HARMONY  ·  EU4 1.37.5", bg=CARD_BG, fg=GOLD, outline=CARD_BORDER, size=19, pad_x=18, pad_y=8)
-    d.line((80, 146, 1840, 146), fill=(44, 62, 82), width=2)
+
+    bf = font_sans(18, "semibold")
+    bw = d.textlength(badge, font=bf)
+    bx = 1920 - 80 - int(bw) - 34
+    d.rounded_rectangle((bx, 42, 1920 - 80, 82), radius=20, fill=(24, 42, 58), outline=CARD_BORDER, width=2)
+    d.text((bx + 17, 50), badge, font=bf, fill=GOLD)
+
+    ef = font_serif(42, bold=True)
+    zf = font_zh_heading(40)
+    d.text((80, 38), en_title, font=ef, fill=TEXT_PRIMARY)
+    ew = int(d.textlength(en_title, font=ef))
+    sep = "  ·  "
+    d.text((80 + ew, 38), sep, font=ef, fill=GOLD)
+    sw = int(d.textlength(sep, font=ef))
+    d.text((80 + ew + sw, 39), zh_title, font=zf, fill=GOLD)
+
+    zsf = font_zh(21)
+    esf = font_sans(20)
+    d.text((80, 99), zh_sub, font=zsf, fill=TEXT_ZH_SUB)
+    zw = int(d.textlength(zh_sub, font=zsf))
+    d.text((80 + zw + 16, 100), "|", font=esf, fill=(84, 106, 130))
+    d.text((80 + zw + 36, 101), en_sub, font=esf, fill=TEXT_MUTED)
+    d.line((80, 144, 1840, 144), fill=(44, 62, 84), width=2)
 
 
 def wrap_text(d: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_w: int) -> list[str]:
@@ -128,6 +166,27 @@ def wrap_text(d: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, m
             if cur:
                 lines.append(cur)
             cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def wrap_cjk(d: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont, max_w: int) -> list[str]:
+    no_start = set("。，、；：！？）》」』.,;:!?)")
+    lines: list[str] = []
+    cur = ""
+    for ch in text:
+        trial = cur + ch
+        if d.textlength(trial, font=font) <= max_w:
+            cur = trial
+        else:
+            if ch in no_start and len(cur) > 1:
+                lines.append(cur[:-1])
+                cur = cur[-1] + ch
+            else:
+                if cur:
+                    lines.append(cur)
+                cur = ch
     if cur:
         lines.append(cur)
     return lines
@@ -154,18 +213,18 @@ def fit_cover(im: Image.Image, target_w: int, target_h: int) -> Image.Image:
 
 
 def build_thumbnail_beta() -> Path:
-    """Add a clear BETA CHANNEL pill to the Regional Combat cover (< 1 MiB)."""
+    """Add a clear bilingual BETA badge to the Regional Combat cover (< 1 MiB)."""
     base = Image.open(COVER_SRC).convert("RGBA").resize((1024, 1024), Image.Resampling.LANCZOS)
     layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    bf = font_sans(30, "bold")
-    txt = "BETA CHANNEL"
+    bf = font_zh(28, bold=True)
+    txt = "BETA · 测试版"
     bb = d.textbbox((0, 0), txt, font=bf)
     tw, th = bb[2] - bb[0], bb[3] - bb[1]
     pw, ph = tw + 52, 56
     px0, py0 = 1024 - pw - 42, 1024 - ph - 42
     d.rounded_rectangle((px0, py0, px0 + pw, py0 + ph), radius=ph // 2, fill=(168, 92, 24, 240), outline=(238, 198, 122, 240), width=3)
-    d.text((px0 + (pw - tw) // 2, py0 + (ph - th) // 2 - bb[1] - 1), txt, font=bf, fill=(255, 248, 236, 255))
+    d.text((px0 + (pw - tw) // 2 - bb[0], py0 + (ph - th) // 2 - bb[1] - 1), txt, font=bf, fill=(255, 248, 236, 255))
     composed = Image.alpha_composite(base, layer).convert("RGB")
     out = OUT / "thumbnail-beta.png"
     composed.quantize(colors=256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG).save(out, optimize=True)
@@ -189,40 +248,72 @@ def save_slide(img: Image.Image, out: Path) -> Path:
 def build_01_zone_combat() -> Path:
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
-    draw_header(
+    draw_bilingual_header(
         d,
-        "AUTOMATED REGIONAL DEFENSE & PURSUIT",
-        "Give any army an operating radius — it hunts threats, retakes lost provinces, and holds its sector",
+        "REGIONAL COMBAT",
+        "区域自动作战",
+        "给陆军划定作战半径，自动追敌、收复失地、肃清后回防中心",
+        "Assign any army a radius — hunts threats, retakes land, holds its sector",
     )
 
     shot = Image.open(RAW / "capture-zone-en.png").convert("RGB")
-    # Crop left+center at the exact target aspect ratio (1060:822 = 1212:940)
-    # so single_unitpanel's left border is never clipped by fit_cover.
     if shot.size == (1920, 1080):
-        shot = shot.crop((0, 118, 1212, 1058))
-    sx, sy, sw, sh = 80, 186, 1060, 822
+        shot = shot.crop((0, 154, 1212, 1058))
+    sx, sy, sw, sh = 80, 184, 1040, 824
     d.rounded_rectangle((sx - 4, sy - 4, sx + sw + 4, sy + sh + 4), radius=20, fill=CARD_BG, outline=GOLD_SOFT, width=3)
     paste_rounded(img, fit_cover(shot, sw, sh), (sx, sy), radius=16)
-    draw_pill(d, sx + 20, sy + 18, "LIVE CAPTURE  ·  Zone Button & Live Map Radius", bg=(20, 34, 48), fg=GOLD, outline=GOLD_SOFT, size=18, pad_x=14, pad_y=6)
+    draw_pill(d, sx + 20, sy + 18, "LIVE CAPTURE · Zone 按钮与实时范围", bg=(20, 34, 48), fg=GOLD, outline=GOLD_SOFT, size=17, pad_x=14, pad_y=6, cjk=True)
 
-    # Right column: 3 priority loop cards
-    rx, rw, ch, gap = 1184, 656, 256, 27
+    # Right column: 3 bilingual priority loop cards
+    rx, rw, ch, gap = 1156, 684, 258, 25
     steps = [
-        ("PRIORITY 1", "Pursue Visible Enemies", "Immediately hunts down hostile stacks spotted inside the army's assigned province radius — no more chasing tiny AI raiders by hand.", GOLD),
-        ("PRIORITY 2", "Retake Lost Provinces", "Once hostile forces are cleared from the zone, marches to unsiege and liberate any occupied provinces you own inside the radius.", TEAL),
-        ("PRIORITY 3", "Return to Center", "When the sector is secure and no targets remain, automatically marches back to its home center province ready for the next incursion.", GOLD),
+        (
+            "PRIORITY 1 · 优先级一",
+            "自动追击可见敌军",
+            "Pursue Visible Enemies",
+            "作战半径内发现敌对部队立即主动追击，告别满地图手追小股敌军。",
+            "Immediately hunts hostile stacks spotted inside the assigned radius.",
+            GOLD,
+        ),
+        (
+            "PRIORITY 2 · 优先级二",
+            "自动收复本国失地",
+            "Retake Lost Provinces",
+            "范围内敌军清空后，自动前往解围并收复被敌人占领的本国省份。",
+            "Once threats are cleared, marches to liberate your occupied provinces.",
+            TEAL,
+        ),
+        (
+            "PRIORITY 3 · 优先级三",
+            "空闲返回中心驻守",
+            "Return to Home Center",
+            "区域安全且无目标时，自动回到最初划定的中心省份待命迎击下次入侵。",
+            "Marches back to its fixed center province when the sector is quiet.",
+            GOLD,
+        ),
     ]
-    for i, (tag, title, desc, accent) in enumerate(steps):
-        cy = 186 + i * (ch + gap)
+    for i, (tag, zh_t, en_t, zh_d, en_d, accent) in enumerate(steps):
+        cy = 184 + i * (ch + gap)
         d.rounded_rectangle((rx, cy, rx + rw, cy + ch), radius=18, fill=CARD_BG, outline=CARD_BORDER, width=2)
         d.rounded_rectangle((rx, cy + 24, rx + 8, cy + ch - 24), radius=4, fill=accent)
-        draw_pill(d, rx + 30, cy + 24, tag, bg=CARD_BG_ALT, fg=accent, outline=accent, size=16, pad_x=12, pad_y=4)
-        d.text((rx + 30, cy + 72), title, font=font_serif(31, bold=True), fill=TEXT_PRIMARY)
-        bf = font_sans(20)
-        ly = cy + 120
-        for line in wrap_text(d, desc, bf, rw - 60)[:4]:
-            d.text((rx + 30, ly), line, font=bf, fill=TEXT_MUTED)
-            ly += 31
+        draw_pill(d, rx + 28, cy + 20, tag, bg=CARD_BG_ALT, fg=accent, outline=accent, size=15, pad_x=12, pad_y=4, cjk=True)
+
+        zf = font_zh(27, bold=True)
+        ef = font_serif(22, bold=True)
+        d.text((rx + 28, cy + 62), zh_t, font=zf, fill=TEXT_PRIMARY)
+        zw = int(d.textlength(zh_t, font=zf))
+        d.text((rx + 28 + zw + 14, cy + 68), f"·  {en_t}", font=ef, fill=accent)
+
+        zbf = font_zh(19)
+        ly = cy + 108
+        for line in wrap_cjk(d, zh_d, zbf, rw - 56)[:2]:
+            d.text((rx + 28, ly), line, font=zbf, fill=TEXT_ZH_SUB)
+            ly += 29
+        ebf = font_sans(18)
+        ly += 6
+        for line in wrap_text(d, en_d, ebf, rw - 56)[:2]:
+            d.text((rx + 28, ly), line, font=ebf, fill=TEXT_MUTED)
+            ly += 25
 
     return save_slide(img, OUT / "01-zone-combat.png")
 
@@ -230,51 +321,116 @@ def build_01_zone_combat() -> Path:
 def build_02_how_it_works() -> Path:
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
-    draw_header(
+    draw_bilingual_header(
         d,
-        "SIMPLE CONTROLS & PREDICTABLE RULES",
-        "Native button right beside the army panel, instant map-preview radius, and zero hidden AI cheats",
+        "CONTROLS & RULES",
+        "操作直观 · 规则克制",
+        "陆军面板原生按钮，地图实时高亮范围，严格遵守原版行军与战争迷雾",
+        "Native army-panel button, live map highlight, zero hidden AI cheats",
     )
 
-    # Top row: 3 control cards
+    # Top row: 3 bilingual control cards
     controls = [
-        ("LEFT-CLICK  ·  ZONE", "Toggle On / Off", "Select any land army and left-click Zone to start or stop regional combat centered on its current province.", TEAL),
-        ("RIGHT-CLICK  ·  ZONE", "Adjust Radius Live", "Set the operating distance in province hops. Covered provinces highlight on the map and changes apply immediately.", GOLD),
-        ("MANUAL ORDER / DEFEAT", "Auto-Cancel Safely", "Issuing a manual move order or losing a battle automatically cancels the task so you always stay in control.", TEAL),
+        (
+            "左键「区域」 · LEFT-CLICK ZONE",
+            "一键开关区域作战",
+            "Toggle On / Off",
+            "选中任意陆军，左键「区域」即以当前省份为中心开启或关闭。",
+            "Select any land army and left-click Zone to start or stop around its province.",
+            TEAL,
+        ),
+        (
+            "右键「区域」 · RIGHT-CLICK ZONE",
+            "实时调整作战半径",
+            "Adjust Radius Live",
+            "按步数设定半径，地图实时高亮覆盖省份，改动即生效。",
+            "Set radius in province hops with live map highlight; changes apply immediately.",
+            GOLD,
+        ),
+        (
+            "手动下令 / 战败 · MANUAL / DEFEAT",
+            "自动解除绝不抢控",
+            "Auto-Cancel Safely",
+            "手动下令或战败时自动解除任务，控制权始终由你掌控。",
+            "Manual move orders or battle defeats cancel the task so you stay in control.",
+            TEAL,
+        ),
     ]
-    cw, ch, gap = 560, 260, 40
-    for i, (tag, title, desc, accent) in enumerate(controls):
+    cw, ch, gap = 560, 276, 40
+    for i, (tag, zh_t, en_t, zh_d, en_d, accent) in enumerate(controls):
         x0 = 80 + i * (cw + gap)
-        y0 = 188
+        y0 = 184
         d.rounded_rectangle((x0, y0, x0 + cw, y0 + ch), radius=18, fill=CARD_BG, outline=accent, width=2)
-        draw_pill(d, x0 + 26, y0 + 26, tag, bg=CARD_BG_ALT, fg=accent, outline=accent, size=16, pad_x=14, pad_y=5)
-        d.text((x0 + 26, y0 + 78), title, font=font_serif(30, bold=True), fill=TEXT_PRIMARY)
-        bf = font_sans(20)
-        ly = y0 + 128
-        for line in wrap_text(d, desc, bf, cw - 52)[:4]:
-            d.text((x0 + 26, ly), line, font=bf, fill=TEXT_MUTED)
-            ly += 30
+        draw_pill(d, x0 + 24, y0 + 20, tag, bg=CARD_BG_ALT, fg=accent, outline=accent, size=14, pad_x=12, pad_y=5, cjk=True)
+        d.text((x0 + 24, y0 + 62), zh_t, font=font_zh(26, bold=True), fill=TEXT_PRIMARY)
+        d.text((x0 + 24, y0 + 98), en_t, font=font_serif(20, bold=True), fill=accent)
 
-    # Bottom 2x2 rules grid
+        zbf = font_zh(18)
+        ly = y0 + 134
+        for line in wrap_cjk(d, zh_d, zbf, cw - 48)[:2]:
+            d.text((x0 + 24, ly), line, font=zbf, fill=TEXT_ZH_SUB)
+            ly += 27
+        ebf = font_sans(17)
+        ly += 6
+        for line in wrap_text(d, en_d, ebf, cw - 48)[:2]:
+            d.text((x0 + 24, ly), line, font=ebf, fill=TEXT_MUTED)
+            ly += 23
+
+    # Bottom 2x2 bilingual rules grid
     rules = [
-        ("Respects Forts & Military Access", "Radius counts adjacent province hops, while every actual march obeys vanilla military access, straits, and fort zone-of-control rules.", GOLD),
-        ("Never Interrupts Busy Armies", "Armies already in battle, sieging, retreating, exiled, or running a vanilla game mission are always left untouched.", TEAL),
-        ("Clean, Transparent Boundaries", "No fog-of-war cheating, no strength comparisons, no subject detours, and no surprise naval transport embarkations.", TEAL),
-        ("Saved Inside Your Campaign", "Assigned regional-combat tasks persist cleanly inside both regular and ironman save games across reloads.", GOLD),
+        (
+            "遵守要塞控制区与通行权",
+            "Respects Forts & Access",
+            "范围按相邻步数计算，实际行军严格遵循原版通行权、海峡封锁与要塞控制区。",
+            "Every march obeys vanilla military access, strait blockades, and fort ZOC.",
+            GOLD,
+        ),
+        (
+            "不打断忙碌部队 · 支持带跟随军",
+            "Leaves Busy Armies Alone",
+            "自动跳过战斗、围城、撤退、流亡、附着他军或原版任务中部队；有盟友跟随仍可下令。",
+            "Never interrupts combat, sieges, retreats, exiled, attached, or vanilla-mission armies.",
+            TEAL,
+        ),
+        (
+            "透明克制 · 无作弊逻辑",
+            "Clean, Transparent Boundaries",
+            "不开视野作弊、不比较双方兵力、不绕路帮属国、不擅自登运输船。",
+            "No fog-of-war cheating, no strength checks, no subject detours, no naval embarkation.",
+            TEAL,
+        ),
+        (
+            "随存档保存 · 普通与铁人通用",
+            "Persists Inside Your Save",
+            "每支军队的开关、固定中心与半径写入存档，读档后无缝恢复。",
+            "Assigned sector tasks survive reloads cleanly in both regular and ironman saves.",
+            GOLD,
+        ),
     ]
-    rw, rh, rgx, rgy = 860, 232, 40, 28
-    for idx, (title, desc, accent) in enumerate(rules):
+    rw, rh, rgx, rgy = 860, 238, 40, 26
+    for idx, (zh_t, en_t, zh_d, en_d, accent) in enumerate(rules):
         col, row = idx % 2, idx // 2
         x0 = 80 + col * (rw + rgx)
-        y0 = 492 + row * (rh + rgy)
+        y0 = 496 + row * (rh + rgy)
         d.rounded_rectangle((x0, y0, x0 + rw, y0 + rh), radius=18, fill=CARD_BG, outline=CARD_BORDER, width=2)
-        d.rounded_rectangle((x0, y0 + 26, x0 + 8, y0 + rh - 26), radius=4, fill=accent)
-        d.text((x0 + 34, y0 + 30), title, font=font_sans(26, "bold"), fill=TEXT_PRIMARY)
-        bf = font_sans(21)
-        ly = y0 + 82
-        for line in wrap_text(d, desc, bf, rw - 68)[:4]:
-            d.text((x0 + 34, ly), line, font=bf, fill=TEXT_MUTED)
-            ly += 33
+        d.rounded_rectangle((x0, y0 + 24, x0 + 8, y0 + rh - 24), radius=4, fill=accent)
+
+        zf = font_zh(24, bold=True)
+        ef = font_sans(19, "semibold")
+        d.text((x0 + 30, y0 + 24), zh_t, font=zf, fill=TEXT_PRIMARY)
+        zw = int(d.textlength(zh_t, font=zf))
+        d.text((x0 + 30 + zw + 14, y0 + 29), f"·  {en_t}", font=ef, fill=accent)
+
+        zbf = font_zh(19)
+        ly = y0 + 72
+        for line in wrap_cjk(d, zh_d, zbf, rw - 60)[:2]:
+            d.text((x0 + 30, ly), line, font=zbf, fill=TEXT_ZH_SUB)
+            ly += 30
+        ebf = font_sans(18)
+        ly += 8
+        for line in wrap_text(d, en_d, ebf, rw - 60)[:2]:
+            d.text((x0 + 30, ly), line, font=ebf, fill=TEXT_MUTED)
+            ly += 25
 
     return save_slide(img, OUT / "02-how-it-works.png")
 
@@ -282,38 +438,69 @@ def build_02_how_it_works() -> Path:
 def build_03_install_ecosystem() -> Path:
     img = make_gradient_canvas(1920, 1080)
     d = ImageDraw.Draw(img)
-    draw_header(
+    draw_bilingual_header(
         d,
-        "BUILT ON THE HARMONY ECOSYSTEM",
-        "Install Harmony once, then enable Regional Combat and Convenience Tools in your playset",
+        "HARMONY ECOSYSTEM",
+        "和鸣生态 · 两步启用",
+        "安装一次和鸣 Harmony，在启动器播放集启用区域战斗与便捷工具",
+        "Install Harmony once, then enable Regional Combat and Convenience Tools",
     )
 
     cols = [
-        ("STEP 1 · INSTALL HARMONY", f"Workshop ID {HARMONY_ID}", "Subscribe to Harmony and copy version.dll next to eu4.exe once. Harmony provides HD CJK fonts, no-restart main menu, measured performance gains, and the sandboxed Lua mod framework.", TEAL),
-        ("STEP 2 · ENABLE REGIONAL COMBAT", f"Workshop ID {MOD_ID}", "Subscribe to Regional Combat and enable it in your Paradox Launcher playset (Harmony itself does not need to be in your playset). Select any army to see the Zone button.", GOLD),
-        ("ALSO TRY · CONVENIENCE TOOLS", f"Workshop ID {CONVENIENCE_TOOLS_ID}", "One-click country-wide Make States, Abandon States, and Raze in a native EU4 panel — strictly obeying vanilla governing capacity, trade company, and raze rules.", TEAL),
+        (
+            "STEP 1 · 安装和鸣框架",
+            f"Workshop ID {HARMONY_ID}",
+            "订阅和鸣 Harmony，按其页面说明复制 version.dll 到 eu4.exe 同级目录（仅需一次）。同时获得高清中日韩字体、免重启回主菜单与性能提速。",
+            "Subscribe to Harmony and copy version.dll next to eu4.exe once for HD CJK fonts, no-restart menu, faster ticks & sandboxed Lua mods.",
+            TEAL,
+        ),
+        (
+            "STEP 2 · 启用区域战斗",
+            f"Workshop ID {MOD_ID}",
+            "订阅「区域战斗」并在 Paradox 启动器播放集中勾选启用（和鸣本体不需要放进播放集）。进游戏选中任意陆军，面板按钮区即可看到「区域」。",
+            "Subscribe to Regional Combat and enable it in your playset (Harmony itself needs no playset slot). Select any army to see the Zone button.",
+            GOLD,
+        ),
+        (
+            "生态搭档 · 便捷工具",
+            f"Workshop ID {CONVENIENCE_TOOLS_ID}",
+            "原生窗口一键全国设立直辖州、取消直辖州与焚掠，按发展度排序、不超行政容量、自动跳过贸易公司州，严格遵循全部原版规则。",
+            "One-click country-wide Make States, Abandon States, and Raze in a native EU4 panel — strictly obeying governing capacity & vanilla rules.",
+            TEAL,
+        ),
     ]
-    bw, bh, gap = 560, 620, 40
-    for i, (head, wid_txt, body, accent) in enumerate(cols):
+    bw, bh, gap = 560, 464, 40
+    for i, (head, wid_txt, zh_b, en_b, accent) in enumerate(cols):
         x0 = 80 + i * (bw + gap)
-        y0 = 200
+        y0 = 248
         d.rounded_rectangle((x0, y0, x0 + bw, y0 + bh), radius=20, fill=CARD_BG, outline=accent, width=2)
-        draw_pill(d, x0 + 28, y0 + 30, head, bg=CARD_BG_ALT, fg=accent, outline=accent, size=17, pad_x=14, pad_y=6)
-        d.text((x0 + 28, y0 + 96), wid_txt, font=font_mono(24, bold=True), fill=TEXT_PRIMARY)
-        d.line((x0 + 28, y0 + 144, x0 + bw - 28, y0 + 144), fill=(48, 66, 86), width=1)
-        bf = font_sans(22)
-        ly = y0 + 172
-        for line in wrap_text(d, body, bf, bw - 56)[:10]:
-            d.text((x0 + 28, ly), line, font=bf, fill=TEXT_MUTED)
-            ly += 36
+        draw_pill(d, x0 + 28, y0 + 28, head, bg=CARD_BG_ALT, fg=accent, outline=accent, size=17, pad_x=14, pad_y=6, cjk=True)
+        d.text((x0 + 28, y0 + 94), wid_txt, font=font_mono(24, bold=True), fill=TEXT_PRIMARY)
+        d.line((x0 + 28, y0 + 140, x0 + bw - 28, y0 + 140), fill=(48, 66, 86), width=1)
 
-    # Bottom trust bar
-    ty = 884
-    d.rounded_rectangle((80, ty, 1840, 984), radius=16, fill=(20, 34, 48), outline=CARD_BORDER, width=2)
-    trust = "Steam Windows EU4 1.37.5   ·   Single Player   ·   Sandboxed Lua Extension   ·   Save-Compatible   ·   Vanilla Balance Preserved"
-    tf = font_sans(22, "semibold")
-    tb = d.textbbox((0, 0), trust, font=tf)
-    d.text(((1920 - (tb[2] - tb[0])) // 2, ty + 36), trust, font=tf, fill=TEXT_PRIMARY)
+        zbf = font_zh(21)
+        ly = y0 + 168
+        for line in wrap_cjk(d, zh_b, zbf, bw - 56)[:6]:
+            d.text((x0 + 28, ly), line, font=zbf, fill=TEXT_ZH_SUB)
+            ly += 35
+
+        ly += 18
+        ebf = font_sans(19)
+        for line in wrap_text(d, en_b, ebf, bw - 56)[:6]:
+            d.text((x0 + 28, ly), line, font=ebf, fill=TEXT_MUTED)
+            ly += 29
+
+    # Bottom bilingual trust bar
+    ty = 796
+    d.rounded_rectangle((80, ty, 1840, ty + 142), radius=16, fill=(20, 34, 48), outline=CARD_BORDER, width=2)
+    zh_trust = "Steam Windows EU4 1.37.5   ·   单人模式   ·   沙箱化 Lua 扩展   ·   兼容普通与铁人存档   ·   原版平衡不变"
+    en_trust = "Steam Windows EU4 1.37.5  ·  Single Player  ·  Sandboxed Lua Extension  ·  Save-Compatible  ·  Vanilla Rules Preserved"
+    zf = font_zh(22, bold=True)
+    ef = font_sans(19)
+    zb = d.textbbox((0, 0), zh_trust, font=zf)
+    eb = d.textbbox((0, 0), en_trust, font=ef)
+    d.text(((1920 - (zb[2] - zb[0])) // 2, ty + 34), zh_trust, font=zf, fill=TEXT_PRIMARY)
+    d.text(((1920 - (eb[2] - eb[0])) // 2, ty + 82), en_trust, font=ef, fill=TEXT_MUTED)
 
     return save_slide(img, OUT / "03-install-ecosystem.png")
 

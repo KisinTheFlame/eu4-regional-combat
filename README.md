@@ -11,22 +11,22 @@ Select any land army, click **Zone** on the army panel's button bar, and let it 
 ## Features
 
 - **Left-click `Zone`**: Toggle regional combat on or off for the selected army, anchored at its current province.
-- **Right-click `Zone`**: Open the settings window to adjust the operating radius (in adjacent province hops) while previewing covered provinces live on the map. Changes apply immediately.
+- **Right-click `Zone`**: Open the settings window to adjust the operating radius (in adjacent province hops, default 5; hold `Shift` for ±5 or `Ctrl` for ±10) while previewing covered provinces live on the map. Changes apply immediately.
 - **Clear 3-step priority loop**:
   1. Pursue visible hostile armies inside the assigned radius.
   2. Retake your occupied provinces inside the assigned radius.
   3. Return to the army's fixed center province when the sector is secure.
 - **Predictable, vanilla-respecting rules**:
   - Range counts adjacent province hops; marching obeys vanilla military access, strait blockades, and fort zone-of-control rules.
-  - Never overrides armies currently in combat, sieging, retreating, exiled, movement-locked, attached, or executing a vanilla mission.
+  - Never overrides armies currently in combat, sieging, retreating, exiled, movement-locked, attached to another army, or executing a vanilla mission.
   - Giving a manual move order or losing a battle automatically cancels the task.
   - No fog-of-war cheating, no strength comparisons, no subject detours, and no surprise naval embarkations.
 - **Save-compatible**: Army tasks (enabled flag, center province, and radius) are stored inside your save game via Harmony's extension save-data API.
-- **Bilingual UI**: English and Simplified Chinese, selected automatically by your game language.
+- **Multilingual UI**: English, Simplified Chinese, and Traditional Chinese, selected automatically by Harmony's language (other languages fall back to English).
 
 ## Requirements & Installation
 
-1. Install **[Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=3837775887)** (`0.4.0` or later, [GitHub](https://github.com/KisinTheFlame/eu4-harmony)) and copy its `version.dll` next to `eu4.exe` once as Harmony's instructions describe.
+1. Install **[Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=3837775887)** (`1.0.0` or later, [GitHub](https://github.com/KisinTheFlame/eu4-harmony)) and copy its `version.dll` next to `eu4.exe` once as Harmony's instructions describe.
 2. Subscribe to **[Regional Combat](https://steamcommunity.com/sharedfiles/filedetails/?id=3837793510)** on the Steam Workshop and enable it in your Paradox Launcher playset.
 3. Single player only on Steam Windows EU4 1.37.5.
 
@@ -42,7 +42,7 @@ Also from the Harmony ecosystem: **[Convenience Tools](https://steamcommunity.co
 | `mod/eu4-harmony/lua/world.lua` | Game-state snapshot builder using Harmony capabilities |
 | `mod/eu4-harmony/lua/main.lua` | Task lifecycle, `Zone` toggle & radius dialog, live map preview, save persistence |
 | `mod/eu4-harmony/ui/` | Native army-panel attached button definition |
-| `mod/eu4-harmony/localisation/` | English and Simplified Chinese localisation |
+| `mod/eu4-harmony/localisation/` | English, Simplified Chinese, and Traditional Chinese localisation |
 | `mod/eu4-harmony/tests/` | Automated Lua unit and fake-game integration tests |
 | `workshop/` | Dual-channel Steam Workshop config, 5-language BBCode descriptions, showcase builder, and upload script |
 

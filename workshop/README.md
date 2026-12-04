@@ -14,8 +14,8 @@ Configured in [workshop.toml](workshop.toml) (beta appends ` (Beta)` automatical
 | English | Regional Combat · powered by Harmony | [description.english.bbcode](description.english.bbcode) |
 | Simplified Chinese | 区域战斗 · 由 Harmony 驱动 | [description.schinese.bbcode](description.schinese.bbcode) |
 | Traditional Chinese | 區域戰鬥 · 由 Harmony 驅動 | [description.tchinese.bbcode](description.tchinese.bbcode) |
-| Japanese | Regional Combat · powered by Harmony | [description.japanese.bbcode](description.japanese.bbcode) |
-| Korean (`koreana`) | Regional Combat · powered by Harmony | [description.korean.bbcode](description.korean.bbcode) |
+| Japanese | 地域戦闘 Regional Combat · powered by Harmony | [description.japanese.bbcode](description.japanese.bbcode) |
+| Korean (`koreana`) | 지역 전투 Regional Combat · powered by Harmony | [description.korean.bbcode](description.korean.bbcode) |
 
 ## Media generation
 
