@@ -110,8 +110,8 @@ test("a neighbor the army may not step to stays out of the range, and the task s
   assert(log:find("day %d+: waiting") or log:find("day %d+: returning"), log)
 end)
 
-test("the tooltip says how in both languages", function()
-  for language, title in pairs({ simp_chinese = "§Y区域战斗§!\n", english = "§YRegional Combat§!\n" }) do
+test("the tooltip says how in all supported languages", function()
+  for language, title in pairs({ simp_chinese = "§Y区域战斗§!\n", trad_chinese = "§Y區域戰鬥§!\n", english = "§YRegional Combat§!\n" }) do
     local mod = opened(language)
     local tooltip = mod:element("toggle").tooltip
     assert(tooltip:sub(1, #title) == title and tooltip:find("Shift", 1, true) and tooltip:find("Ctrl", 1, true), tooltip)
